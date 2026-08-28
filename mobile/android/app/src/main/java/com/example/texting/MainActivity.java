@@ -930,6 +930,7 @@ public class MainActivity extends Activity {
 	                + "if(document.body && (document.body.classList.contains('mobile-thread-open')"
 	                + "|| document.body.classList.contains('conversation-selecting')"
 	                + "|| (document.querySelector('#conversationSearch') && document.querySelector('#conversationSearch').value)"
+	                + "|| (document.querySelector('#setupWizardModal') && !document.querySelector('#setupWizardModal').classList.contains('hidden'))"
 	                + "|| (document.querySelector('#settingsModal') && !document.querySelector('#settingsModal').classList.contains('hidden'))"
 	                + "|| (document.querySelector('#statsModal') && !document.querySelector('#statsModal').classList.contains('hidden'))"
 	                + "|| (document.querySelector('#contactNameModal') && !document.querySelector('#contactNameModal').classList.contains('hidden'))"

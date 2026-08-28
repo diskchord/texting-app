@@ -118,7 +118,10 @@ SETTING_DEFS: tuple[SettingDef, ...] = (
         "Behavior",
         "number",
         str(config.AUTO_REFRESH_SECONDS),
-        help="Browser polling interval. Set to 0 to disable.",
+        help=(
+            "General browser polling interval. While this page is visible, an open conversation "
+            "checks every 5 seconds; set to 0 to disable independent polling when no conversation is open."
+        ),
         env_names=("TEXTING_AUTO_REFRESH_SECONDS",),
     ),
     SettingDef(

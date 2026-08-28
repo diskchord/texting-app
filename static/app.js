@@ -15,6 +15,7 @@ const state = {
   currentConversationId: null,
   currentConversation: null,
   messages: [],
+  retryingMessageIds: new Set(),
   hasMoreMessages: false,
   olderCount: 0,
   statusPollTimer: null,
@@ -50,6 +51,7 @@ const state = {
   recipientSuggestionSeq: 0,
   draftMatchSeq: 0,
   contactNameParticipantPhone: "",
+  contactNameEditingConversationId: null,
   groupNameEditingConversationId: null,
   groupMemberSourceConversationId: null,
   groupMemberOriginalPhones: [],
@@ -134,6 +136,22 @@ const state = {
   language: "en",
   hotkeysEnabled: true,
   hotkeys: {},
+  setupWizard: {
+    open: false,
+    automatic: false,
+    busy: false,
+    stepIndex: 0,
+    settings: null,
+    draftSettings: {},
+    provider: "telnyx",
+    connectionTest: null,
+    senderPhone: "",
+    senderLabel: "",
+    senderProvider: "telnyx",
+    restoreFocus: null,
+    initialViewPending: false,
+    initialConversationId: null,
+  },
 };
 
 const els = {
@@ -155,6 +173,7 @@ const els = {
   settingsSections: document.querySelector("#settingsSections"),
   settingsClose: document.querySelector("#settingsClose"),
   settingsCancel: document.querySelector("#settingsCancel"),
+  settingsSetupButton: document.querySelector("#settingsSetupButton"),
   databaseDownloadButton: document.querySelector("#databaseDownloadButton"),
   logoutButton: document.querySelector("#logoutButton"),
   statsButton: document.querySelector("#statsButton"),
@@ -162,6 +181,18 @@ const els = {
   statsBody: document.querySelector("#statsBody"),
   statsPeriod: document.querySelector("#statsPeriod"),
   statsClose: document.querySelector("#statsClose"),
+  setupWizardModal: document.querySelector("#setupWizardModal"),
+  setupWizardCard: document.querySelector("#setupWizardCard"),
+  setupWizardClose: document.querySelector("#setupWizardClose"),
+  setupWizardStepLabel: document.querySelector("#setupWizardStepLabel"),
+  setupWizardProgress: document.querySelector("#setupWizardProgress"),
+  setupWizardHeading: document.querySelector("#setupWizardHeading"),
+  setupWizardLead: document.querySelector("#setupWizardLead"),
+  setupWizardContent: document.querySelector("#setupWizardContent"),
+  setupWizardError: document.querySelector("#setupWizardError"),
+  setupWizardSkip: document.querySelector("#setupWizardSkip"),
+  setupWizardBack: document.querySelector("#setupWizardBack"),
+  setupWizardNext: document.querySelector("#setupWizardNext"),
   themeColor: document.querySelector("#themeColor"),
   fromNumber: document.querySelector("#fromNumber"),
   threadKind: document.querySelector("#threadKind"),
@@ -296,7 +327,6 @@ const THEME_FAMILIES = [
 ];
 const SCHEDULE_TIME_KEY = "textingScheduleTime";
 const STATS_PERIOD_KEY = "textingStatsPeriod";
-const PENDING_MESSAGE_STATUSES = new Set(["queued", "sending", "accepted", "sent", "finalized"]);
 const MIN_AUTO_REFRESH_SECONDS = 5;
 const SEND_HOLD_MS = 550;
 const ATTACH_HOLD_MS = SEND_HOLD_MS;
@@ -352,6 +382,13 @@ const HOTKEY_DEFAULTS = {
   next_thread: "j",
   previous_thread: "k",
 };
+const SETUP_WIZARD_STEPS = [
+  { id: "provider", labelKey: "setup.step_provider", titleKey: "setup.provider_title", leadKey: "setup.provider_lead" },
+  { id: "credentials", labelKey: "setup.step_credentials", titleKey: "setup.credentials_title", leadKey: "setup.credentials_lead" },
+  { id: "sender", labelKey: "setup.step_sender", titleKey: "setup.sender_title", leadKey: "setup.sender_lead" },
+  { id: "apps", labelKey: "setup.step_apps", titleKey: "setup.apps_title", leadKey: "setup.apps_lead" },
+  { id: "review", labelKey: "setup.step_review", titleKey: "setup.review_title", leadKey: "setup.review_lead" },
+];
 const HOTKEY_COMMANDS = {
   new_conversation: () => startNewConversation(),
   focus_search: () => focusAndSelect(els.conversationSearch),
@@ -375,6 +412,97 @@ const I18N = {
     "settings.saved": "Settings saved.",
     "settings.download_database": "Download DB",
     "settings.sign_out": "Sign out",
+    "setup.launch": "Setup guide",
+    "setup.title": "Set up Switchboard",
+    "setup.description": "Connect a provider, add a sender number, and choose optional apps.",
+    "setup.close": "Close setup guide",
+    "setup.progress": "Setup progress",
+    "setup.step_count": "Step {current} of {total}",
+    "setup.step_provider": "Provider",
+    "setup.step_credentials": "Credentials",
+    "setup.step_sender": "Sender",
+    "setup.step_apps": "Apps",
+    "setup.step_review": "Review",
+    "setup.required": "Required",
+    "setup.required_incoming": "Required for incoming",
+    "setup.optional": "Optional",
+    "setup.provider_title": "Choose your messaging provider",
+    "setup.provider_lead": "Switchboard sends through Telnyx or Twilio. You can add the other provider later in Settings.",
+    "setup.provider_card": "Messaging provider",
+    "setup.telnyx_help": "Use a Telnyx API key for outgoing messages and a public key to verify incoming webhooks.",
+    "setup.twilio_help": "Use your Twilio account SID and auth token for messaging and signed webhooks.",
+    "setup.credentials_title": "Add provider credentials",
+    "setup.credentials_lead": "Secrets already supplied by .env or Settings stay in place when their fields are left blank.",
+    "setup.credentials_card": "Provider credentials",
+    "setup.telnyx_api_key": "Telnyx API key",
+    "setup.telnyx_public_key": "Telnyx public key",
+    "setup.twilio_account_sid": "Twilio account SID",
+    "setup.twilio_auth_token": "Twilio auth token",
+    "setup.secret_configured": "Already configured — leave blank to keep it",
+    "setup.test_title": "Test connection",
+    "setup.test_help": "Runs a read-only account request. It does not send a message or change provider data.",
+    "setup.test": "Test connection",
+    "setup.testing": "Testing…",
+    "setup.test_not_run": "Not tested yet",
+    "setup.sender_title": "Add a sender number",
+    "setup.sender_lead": "Choose the number people will text and copy the incoming webhook into your provider dashboard.",
+    "setup.sender_card": "Sender number",
+    "setup.sender_existing": "{count} active sender number(s) already configured.",
+    "setup.sender_none": "No active sender number is configured yet.",
+    "setup.sender_phone": "Phone number",
+    "setup.sender_label": "Display label",
+    "setup.sender_provider": "Provider",
+    "setup.add_number": "Add number",
+    "setup.webhook_title": "Incoming webhook",
+    "setup.webhook_url": "Webhook URL",
+    "setup.webhook_help": "Configure this exact HTTPS URL with your provider. Twilio Group MMS also needs an Event Streams inbound-message sink.",
+    "setup.copy": "Copy",
+    "setup.apps_title": "Choose optional apps",
+    "setup.apps_lead": "Contacts, notifications, and voicemail transcription can be enabled now or later.",
+    "setup.contacts_title": "Contacts",
+    "setup.contacts_help": "Sync names from Fastmail or Google, or keep contacts local.",
+    "setup.contacts_provider": "Contact provider",
+    "setup.contacts_none": "None",
+    "setup.fastmail_token": "Fastmail API token",
+    "setup.google_client_id": "Google client ID",
+    "setup.google_client_secret": "Google client secret",
+    "setup.google_refresh_token": "Google refresh token",
+    "setup.contacts_autosync": "Automatically sync contacts",
+    "setup.ntfy_title": "ntfy notifications",
+    "setup.ntfy_help": "Send new-message notifications to an ntfy topic URL.",
+    "setup.ntfy_enable": "Enable ntfy",
+    "setup.ntfy_endpoint": "ntfy endpoint",
+    "setup.revai_title": "Rev.ai transcription",
+    "setup.revai_help": "Transcribe completed voicemail recordings with Rev.ai.",
+    "setup.revai_enable": "Enable Rev.ai",
+    "setup.revai_token": "Rev.ai access token",
+    "setup.revai_api_base": "Rev.ai API base",
+    "setup.review_title": "Review your setup",
+    "setup.review_lead": "Required items must be ready before finishing. Incoming messaging and optional apps can be completed later.",
+    "setup.review_provider": "Messaging provider",
+    "setup.review_credentials": "Provider credentials",
+    "setup.review_sender": "Sender number",
+    "setup.review_webhook": "Incoming webhook",
+    "setup.review_apps": "Optional apps",
+    "setup.ready": "Ready",
+    "setup.needs_attention": "Needs attention",
+    "setup.manual_step": "Manual step",
+    "setup.saved_not_tested": "Saved, not tested",
+    "setup.incoming_manual": "Signing credential configured. Confirm the URL is installed in your provider dashboard.",
+    "setup.incoming_missing": "Add the incoming signing credential, then configure the URL in your provider dashboard.",
+    "setup.no_optional_apps": "No optional apps enabled",
+    "setup.finish_note": "You can run this guide again from Settings at any time.",
+    "setup.back": "Back",
+    "setup.next": "Next",
+    "setup.skip": "Skip setup",
+    "setup.finish": "Finish setup",
+    "setup.dismissed": "Setup dismissed. You can reopen it from Settings.",
+    "setup.completed": "Switchboard setup is complete.",
+    "setup.provider_required": "Choose a messaging provider.",
+    "setup.credentials_required": "Add the required provider credentials or configure them in .env.",
+    "setup.sender_required": "Add at least one active sender number.",
+    "setup.app_credentials_required": "Complete the required fields for the optional apps you enabled.",
+    "setup.number_added": "Sender number added.",
     "security.title": "Security",
     "security.account": "Account",
     "security.account_help": "Change the sign-in name or set a new password.",
@@ -553,6 +681,7 @@ const I18N = {
     "group.members_count": "{count} members",
     "group.more_members": "{count} more members",
     "group.unnamed_member": "Unnamed member",
+    "group.you": "You",
     "group.rename_member": "Name or rename {name}",
     "group.member_color": "Color for {name}",
     "group.color_saved": "Member color saved.",
@@ -561,6 +690,7 @@ const I18N = {
     "group.add_member": "Add a member",
     "group.add": "Add",
     "group.remove_member": "Remove {name}",
+    "group.cannot_remove_self": "You can't remove your own number.",
     "group.minimum_members": "A conversation needs at least one other member.",
     "group.member_is_sender": "The sender number cannot also be a group member.",
     "group.no_changes": "Add or remove a member first.",
@@ -599,6 +729,10 @@ const I18N = {
     "message.react_requires_text": "You can react to text messages.",
     "message.react_failed": "Could not send reaction.",
     "message.send_failed": "Send failed",
+    "message.retry": "Retry",
+    "message.retrying": "Retrying…",
+    "message.retried": "Message sent again.",
+    "message.retry_media_unavailable": "This message has media that can’t be sent again.",
     "message.delivery_unconfirmed": "Delivery unconfirmed",
     "message.voicemail": "Voicemail",
     "message.fax": "Fax",
@@ -701,6 +835,97 @@ const I18N = {
     "settings.saved": "Ajustes guardados.",
     "settings.download_database": "Descargar DB",
     "settings.sign_out": "Cerrar sesión",
+    "setup.launch": "Guía de configuración",
+    "setup.title": "Configurar Switchboard",
+    "setup.description": "Conecta un proveedor, agrega un número remitente y elige aplicaciones opcionales.",
+    "setup.close": "Cerrar la guía de configuración",
+    "setup.progress": "Progreso de configuración",
+    "setup.step_count": "Paso {current} de {total}",
+    "setup.step_provider": "Proveedor",
+    "setup.step_credentials": "Credenciales",
+    "setup.step_sender": "Remitente",
+    "setup.step_apps": "Aplicaciones",
+    "setup.step_review": "Revisión",
+    "setup.required": "Obligatorio",
+    "setup.required_incoming": "Obligatorio para recibir",
+    "setup.optional": "Opcional",
+    "setup.provider_title": "Elige tu proveedor de mensajería",
+    "setup.provider_lead": "Switchboard envía mediante Telnyx o Twilio. Puedes agregar el otro proveedor más tarde en Ajustes.",
+    "setup.provider_card": "Proveedor de mensajería",
+    "setup.telnyx_help": "Usa una clave API de Telnyx para enviar y una clave pública para verificar webhooks entrantes.",
+    "setup.twilio_help": "Usa el SID de cuenta y el token de autenticación de Twilio para mensajería y webhooks firmados.",
+    "setup.credentials_title": "Agregar credenciales del proveedor",
+    "setup.credentials_lead": "Los secretos definidos en .env o Ajustes se conservan si dejas sus campos vacíos.",
+    "setup.credentials_card": "Credenciales del proveedor",
+    "setup.telnyx_api_key": "Clave API de Telnyx",
+    "setup.telnyx_public_key": "Clave pública de Telnyx",
+    "setup.twilio_account_sid": "SID de cuenta de Twilio",
+    "setup.twilio_auth_token": "Token de autenticación de Twilio",
+    "setup.secret_configured": "Ya configurado; déjalo vacío para conservarlo",
+    "setup.test_title": "Probar conexión",
+    "setup.test_help": "Ejecuta una consulta de solo lectura. No envía mensajes ni modifica datos del proveedor.",
+    "setup.test": "Probar conexión",
+    "setup.testing": "Probando…",
+    "setup.test_not_run": "Aún no probada",
+    "setup.sender_title": "Agregar un número remitente",
+    "setup.sender_lead": "Elige el número que recibirá mensajes y copia el webhook entrante en el panel del proveedor.",
+    "setup.sender_card": "Número remitente",
+    "setup.sender_existing": "Ya hay {count} número(s) remitente(s) activos.",
+    "setup.sender_none": "Todavía no hay un número remitente activo.",
+    "setup.sender_phone": "Número de teléfono",
+    "setup.sender_label": "Etiqueta visible",
+    "setup.sender_provider": "Proveedor",
+    "setup.add_number": "Agregar número",
+    "setup.webhook_title": "Webhook entrante",
+    "setup.webhook_url": "URL del webhook",
+    "setup.webhook_help": "Configura esta URL HTTPS exacta con tu proveedor. Los MMS grupales de Twilio también necesitan un receptor de Event Streams.",
+    "setup.copy": "Copiar",
+    "setup.apps_title": "Elegir aplicaciones opcionales",
+    "setup.apps_lead": "Puedes activar contactos, notificaciones y transcripción ahora o más tarde.",
+    "setup.contacts_title": "Contactos",
+    "setup.contacts_help": "Sincroniza nombres desde Fastmail o Google, o conserva contactos locales.",
+    "setup.contacts_provider": "Proveedor de contactos",
+    "setup.contacts_none": "Ninguno",
+    "setup.fastmail_token": "Token API de Fastmail",
+    "setup.google_client_id": "ID de cliente de Google",
+    "setup.google_client_secret": "Secreto de cliente de Google",
+    "setup.google_refresh_token": "Token de actualización de Google",
+    "setup.contacts_autosync": "Sincronizar contactos automáticamente",
+    "setup.ntfy_title": "Notificaciones ntfy",
+    "setup.ntfy_help": "Envía notificaciones de mensajes nuevos a una URL de tema ntfy.",
+    "setup.ntfy_enable": "Activar ntfy",
+    "setup.ntfy_endpoint": "Endpoint de ntfy",
+    "setup.revai_title": "Transcripción Rev.ai",
+    "setup.revai_help": "Transcribe grabaciones de buzón de voz completadas con Rev.ai.",
+    "setup.revai_enable": "Activar Rev.ai",
+    "setup.revai_token": "Token de acceso de Rev.ai",
+    "setup.revai_api_base": "Base de API de Rev.ai",
+    "setup.review_title": "Revisar la configuración",
+    "setup.review_lead": "Los elementos obligatorios deben estar listos. Los mensajes entrantes y aplicaciones opcionales pueden completarse luego.",
+    "setup.review_provider": "Proveedor de mensajería",
+    "setup.review_credentials": "Credenciales del proveedor",
+    "setup.review_sender": "Número remitente",
+    "setup.review_webhook": "Webhook entrante",
+    "setup.review_apps": "Aplicaciones opcionales",
+    "setup.ready": "Listo",
+    "setup.needs_attention": "Requiere atención",
+    "setup.manual_step": "Paso manual",
+    "setup.saved_not_tested": "Guardado, sin probar",
+    "setup.incoming_manual": "Credencial de firma configurada. Confirma que la URL esté instalada en el panel del proveedor.",
+    "setup.incoming_missing": "Agrega la credencial de firma entrante y configura la URL en el panel del proveedor.",
+    "setup.no_optional_apps": "No hay aplicaciones opcionales activas",
+    "setup.finish_note": "Puedes volver a ejecutar esta guía desde Ajustes en cualquier momento.",
+    "setup.back": "Atrás",
+    "setup.next": "Siguiente",
+    "setup.skip": "Omitir configuración",
+    "setup.finish": "Finalizar configuración",
+    "setup.dismissed": "Configuración omitida. Puedes reabrirla desde Ajustes.",
+    "setup.completed": "La configuración de Switchboard está completa.",
+    "setup.provider_required": "Elige un proveedor de mensajería.",
+    "setup.credentials_required": "Agrega las credenciales obligatorias o configúralas en .env.",
+    "setup.sender_required": "Agrega al menos un número remitente activo.",
+    "setup.app_credentials_required": "Completa los campos obligatorios de las aplicaciones activadas.",
+    "setup.number_added": "Número remitente agregado.",
     "security.title": "Seguridad",
     "security.account": "Cuenta",
     "security.account_help": "Cambia el usuario de inicio de sesión o define una contraseña nueva.",
@@ -856,6 +1081,7 @@ const I18N = {
     "group.members_count": "{count} miembros",
     "group.more_members": "{count} miembros más",
     "group.unnamed_member": "Miembro sin nombre",
+    "group.you": "Tú",
     "group.rename_member": "Nombrar o renombrar a {name}",
     "group.member_color": "Color de {name}",
     "group.color_saved": "Color del miembro guardado.",
@@ -864,6 +1090,7 @@ const I18N = {
     "group.add_member": "Agregar un miembro",
     "group.add": "Agregar",
     "group.remove_member": "Eliminar a {name}",
+    "group.cannot_remove_self": "No puedes eliminar tu propio número.",
     "group.minimum_members": "Una conversación necesita al menos otro miembro.",
     "group.member_is_sender": "El número remitente no puede ser también miembro del grupo.",
     "group.no_changes": "Primero agrega o elimina un miembro.",
@@ -902,6 +1129,10 @@ const I18N = {
     "message.react_requires_text": "Puedes reaccionar a mensajes de texto.",
     "message.react_failed": "No se pudo enviar la reacción.",
     "message.send_failed": "Envío fallido",
+    "message.retry": "Reintentar",
+    "message.retrying": "Reintentando…",
+    "message.retried": "Mensaje enviado de nuevo.",
+    "message.retry_media_unavailable": "Este mensaje tiene archivos que no se pueden volver a enviar.",
     "message.delivery_unconfirmed": "Entrega sin confirmar",
     "message.voicemail": "Buzón de voz",
     "message.fax": "Fax",
@@ -1004,6 +1235,97 @@ const I18N = {
     "settings.saved": "Réglages enregistrés.",
     "settings.download_database": "Télécharger DB",
     "settings.sign_out": "Se déconnecter",
+    "setup.launch": "Guide de configuration",
+    "setup.title": "Configurer Switchboard",
+    "setup.description": "Connectez un fournisseur, ajoutez un numéro d’envoi et choisissez des apps facultatives.",
+    "setup.close": "Fermer le guide de configuration",
+    "setup.progress": "Progression de la configuration",
+    "setup.step_count": "Étape {current} sur {total}",
+    "setup.step_provider": "Fournisseur",
+    "setup.step_credentials": "Identifiants",
+    "setup.step_sender": "Expéditeur",
+    "setup.step_apps": "Apps",
+    "setup.step_review": "Vérification",
+    "setup.required": "Obligatoire",
+    "setup.required_incoming": "Obligatoire pour la réception",
+    "setup.optional": "Facultatif",
+    "setup.provider_title": "Choisissez votre fournisseur de messagerie",
+    "setup.provider_lead": "Switchboard envoie via Telnyx ou Twilio. Vous pourrez ajouter l’autre fournisseur plus tard dans Réglages.",
+    "setup.provider_card": "Fournisseur de messagerie",
+    "setup.telnyx_help": "Utilisez une clé API Telnyx pour l’envoi et une clé publique pour vérifier les webhooks entrants.",
+    "setup.twilio_help": "Utilisez le SID du compte et le jeton d’authentification Twilio pour la messagerie et les webhooks signés.",
+    "setup.credentials_title": "Ajouter les identifiants du fournisseur",
+    "setup.credentials_lead": "Les secrets fournis par .env ou Réglages restent en place si leurs champs sont laissés vides.",
+    "setup.credentials_card": "Identifiants du fournisseur",
+    "setup.telnyx_api_key": "Clé API Telnyx",
+    "setup.telnyx_public_key": "Clé publique Telnyx",
+    "setup.twilio_account_sid": "SID du compte Twilio",
+    "setup.twilio_auth_token": "Jeton d’authentification Twilio",
+    "setup.secret_configured": "Déjà configuré — laissez vide pour le conserver",
+    "setup.test_title": "Tester la connexion",
+    "setup.test_help": "Effectue une requête en lecture seule. Aucun message n’est envoyé et aucune donnée n’est modifiée.",
+    "setup.test": "Tester la connexion",
+    "setup.testing": "Test en cours…",
+    "setup.test_not_run": "Pas encore testée",
+    "setup.sender_title": "Ajouter un numéro d’envoi",
+    "setup.sender_lead": "Choisissez le numéro auquel les gens écriront et copiez le webhook entrant dans le tableau de bord du fournisseur.",
+    "setup.sender_card": "Numéro d’envoi",
+    "setup.sender_existing": "{count} numéro(s) d’envoi actif(s) sont déjà configurés.",
+    "setup.sender_none": "Aucun numéro d’envoi actif n’est encore configuré.",
+    "setup.sender_phone": "Numéro de téléphone",
+    "setup.sender_label": "Libellé affiché",
+    "setup.sender_provider": "Fournisseur",
+    "setup.add_number": "Ajouter le numéro",
+    "setup.webhook_title": "Webhook entrant",
+    "setup.webhook_url": "URL du webhook",
+    "setup.webhook_help": "Configurez cette URL HTTPS exacte chez votre fournisseur. Les MMS de groupe Twilio nécessitent aussi un récepteur Event Streams.",
+    "setup.copy": "Copier",
+    "setup.apps_title": "Choisir les apps facultatives",
+    "setup.apps_lead": "Les contacts, notifications et transcriptions peuvent être activés maintenant ou plus tard.",
+    "setup.contacts_title": "Contacts",
+    "setup.contacts_help": "Synchronisez les noms depuis Fastmail ou Google, ou gardez les contacts locaux.",
+    "setup.contacts_provider": "Fournisseur de contacts",
+    "setup.contacts_none": "Aucun",
+    "setup.fastmail_token": "Jeton API Fastmail",
+    "setup.google_client_id": "ID client Google",
+    "setup.google_client_secret": "Secret client Google",
+    "setup.google_refresh_token": "Jeton d’actualisation Google",
+    "setup.contacts_autosync": "Synchroniser automatiquement les contacts",
+    "setup.ntfy_title": "Notifications ntfy",
+    "setup.ntfy_help": "Envoyez les nouveaux messages vers l’URL d’un sujet ntfy.",
+    "setup.ntfy_enable": "Activer ntfy",
+    "setup.ntfy_endpoint": "Point de terminaison ntfy",
+    "setup.revai_title": "Transcription Rev.ai",
+    "setup.revai_help": "Transcrivez les enregistrements de messagerie vocale terminés avec Rev.ai.",
+    "setup.revai_enable": "Activer Rev.ai",
+    "setup.revai_token": "Jeton d’accès Rev.ai",
+    "setup.revai_api_base": "Base API Rev.ai",
+    "setup.review_title": "Vérifier votre configuration",
+    "setup.review_lead": "Les éléments obligatoires doivent être prêts. La réception et les apps facultatives peuvent être terminées plus tard.",
+    "setup.review_provider": "Fournisseur de messagerie",
+    "setup.review_credentials": "Identifiants du fournisseur",
+    "setup.review_sender": "Numéro d’envoi",
+    "setup.review_webhook": "Webhook entrant",
+    "setup.review_apps": "Apps facultatives",
+    "setup.ready": "Prêt",
+    "setup.needs_attention": "Attention requise",
+    "setup.manual_step": "Étape manuelle",
+    "setup.saved_not_tested": "Enregistré, non testé",
+    "setup.incoming_manual": "Identifiant de signature configuré. Confirmez que l’URL est installée chez le fournisseur.",
+    "setup.incoming_missing": "Ajoutez l’identifiant de signature entrant, puis configurez l’URL chez le fournisseur.",
+    "setup.no_optional_apps": "Aucune app facultative activée",
+    "setup.finish_note": "Vous pourrez relancer ce guide depuis Réglages à tout moment.",
+    "setup.back": "Retour",
+    "setup.next": "Suivant",
+    "setup.skip": "Ignorer la configuration",
+    "setup.finish": "Terminer la configuration",
+    "setup.dismissed": "Configuration ignorée. Vous pouvez la rouvrir depuis Réglages.",
+    "setup.completed": "La configuration de Switchboard est terminée.",
+    "setup.provider_required": "Choisissez un fournisseur de messagerie.",
+    "setup.credentials_required": "Ajoutez les identifiants obligatoires ou configurez-les dans .env.",
+    "setup.sender_required": "Ajoutez au moins un numéro d’envoi actif.",
+    "setup.app_credentials_required": "Complétez les champs obligatoires des apps activées.",
+    "setup.number_added": "Numéro d’envoi ajouté.",
     "security.title": "Sécurité",
     "security.account": "Compte",
     "security.account_help": "Modifiez le nom de connexion ou définissez un nouveau mot de passe.",
@@ -1159,6 +1481,7 @@ const I18N = {
     "group.members_count": "{count} membres",
     "group.more_members": "{count} membres de plus",
     "group.unnamed_member": "Membre sans nom",
+    "group.you": "Vous",
     "group.rename_member": "Nommer ou renommer {name}",
     "group.member_color": "Couleur de {name}",
     "group.color_saved": "Couleur du membre enregistrée.",
@@ -1167,6 +1490,7 @@ const I18N = {
     "group.add_member": "Ajouter un membre",
     "group.add": "Ajouter",
     "group.remove_member": "Retirer {name}",
+    "group.cannot_remove_self": "Vous ne pouvez pas retirer votre propre numéro.",
     "group.minimum_members": "Une conversation doit compter au moins un autre membre.",
     "group.member_is_sender": "Le numéro d’envoi ne peut pas aussi être membre du groupe.",
     "group.no_changes": "Ajoutez ou retirez d’abord un membre.",
@@ -1205,6 +1529,10 @@ const I18N = {
     "message.react_requires_text": "Vous pouvez réagir aux messages texte.",
     "message.react_failed": "Impossible d'envoyer la réaction.",
     "message.send_failed": "Envoi échoué",
+    "message.retry": "Réessayer",
+    "message.retrying": "Nouvel essai…",
+    "message.retried": "Message renvoyé.",
+    "message.retry_media_unavailable": "Ce message contient des médias qui ne peuvent pas être renvoyés.",
     "message.delivery_unconfirmed": "Livraison non confirmée",
     "message.voicemail": "Messagerie vocale",
     "message.fax": "Fax",
@@ -1491,16 +1819,23 @@ function toggleDetailsPanel() {
 function syncDetailsLayout() {
   if (!isDetailsOverlayLayout() && isDetailsOverlayOpen()) {
     setDetailsOverlayOpen(false);
+    scheduleStatusPoll();
     return;
   }
   updateDetailsControls();
   syncNativePullRefreshEnabled();
+  scheduleStatusPoll();
 }
 
 function setMobileThreadOpen(open) {
   document.body.classList.toggle("mobile-thread-open", Boolean(open));
   requestAnimationFrame(updateComposerOffset);
   syncNativePullRefreshEnabled();
+  if (conversationThreadIsVisible()) {
+    scheduleStatusPoll();
+  } else {
+    clearStatusPoll();
+  }
 }
 
 function replaceNavigationState(view = "list") {
@@ -1553,12 +1888,20 @@ function handleNavigationPop(event) {
       return;
     }
     setMobileThreadOpen(true);
+    if (conversationId) {
+      scheduleStatusPoll();
+      refreshForegroundData({ force: true, passive: true }).catch((error) => toast(error.message));
+    }
     return;
   }
   closeMobileThread({ fromHistory: true });
 }
 
 window.textingCloseThreadForNativeBack = () => {
+  if (isSetupWizardOpen()) {
+    requestSetupWizardClose().catch((error) => toast(error.message));
+    return true;
+  }
   if (els.conversationSearch?.value && clearConversationSearch()) {
     return true;
   }
@@ -2120,10 +2463,12 @@ function configureAutoRefresh() {
   if (!Number.isFinite(rawSeconds) || rawSeconds <= 0) {
     state.autoRefreshSeconds = 0;
     clearAutoRefresh();
+    scheduleStatusPoll();
     return;
   }
   state.autoRefreshSeconds = Math.max(MIN_AUTO_REFRESH_SECONDS, Math.round(rawSeconds));
   scheduleAutoRefresh();
+  scheduleStatusPoll();
 }
 
 function settingBool(key, fallback = false) {
@@ -2438,6 +2783,7 @@ function renderLimitedPreferences(preferences = state.bootstrap?.preferences || 
     </section>`;
   els.statsButton.hidden = true;
   els.databaseDownloadButton.hidden = true;
+  if (els.settingsSetupButton) els.settingsSetupButton.hidden = true;
   els.settingsForm.querySelector(".settings-header h2").textContent = t("preferences.title");
   els.settingsForm.querySelector(".settings-header p").textContent = t("preferences.description");
 }
@@ -2597,6 +2943,7 @@ function renderSettings(payload = state.bootstrap?.settings) {
   els.securitySettings.hidden = false;
   els.statsButton.hidden = false;
   els.databaseDownloadButton.hidden = false;
+  if (els.settingsSetupButton) els.settingsSetupButton.hidden = false;
   els.settingsForm.querySelector(".settings-header h2").textContent = t("settings.title");
   els.settingsForm.querySelector(".settings-header p").textContent = t("settings.description");
   renderSettingsNav(sections);
@@ -2792,6 +3139,892 @@ function closeSettings() {
   state.twoFactorSetup = null;
   state.twoFactorBackupCodes = [];
   syncNativePullRefreshEnabled();
+}
+
+function isSetupWizardOpen() {
+  return Boolean(els.setupWizardModal && !els.setupWizardModal.classList.contains("hidden"));
+}
+
+function setupWizardStep() {
+  return SETUP_WIZARD_STEPS[state.setupWizard.stepIndex] || SETUP_WIZARD_STEPS[0];
+}
+
+function setupRequirement(kind = "optional") {
+  const key = kind === "required" ? "setup.required" : kind === "incoming" ? "setup.required_incoming" : "setup.optional";
+  return `<span class="setup-requirement setup-requirement-${escapeHtml(kind)}">${escapeHtml(t(key))}</span>`;
+}
+
+function setupSettingsFields() {
+  return (state.setupWizard.settings?.sections || []).flatMap((section) => section.fields || []);
+}
+
+function setupSettingDefinition(key) {
+  return setupSettingsFields().find((field) => field.key === key) || null;
+}
+
+function setupDraftHas(key) {
+  return Object.prototype.hasOwnProperty.call(state.setupWizard.draftSettings, key);
+}
+
+function setupDraftValue(key, fallback = "") {
+  if (setupDraftHas(key)) return state.setupWizard.draftSettings[key];
+  const field = setupSettingDefinition(key);
+  if (!field || field.secret) return fallback;
+  return field.value ?? fallback;
+}
+
+function setupSettingConfigured(key) {
+  const field = setupSettingDefinition(key);
+  const draft = setupDraftValue(key, "");
+  return Boolean(String(draft ?? "").trim() || field?.has_value);
+}
+
+function setupFieldSource(field) {
+  if (!field) return "";
+  return `<small class="setup-field-source">${escapeHtml(settingSourceLabel(field))}</small>`;
+}
+
+function setupSettingFieldHtml({
+  key,
+  labelKey,
+  requirement = "optional",
+  type = null,
+  options = null,
+  placeholder = "",
+}) {
+  const field = setupSettingDefinition(key);
+  const fieldType = type || field?.type || "text";
+  const id = `setup-field-${String(key).replace(/[^a-z0-9]+/gi, "-")}`;
+  const value = setupDraftValue(key, fieldType === "bool" ? false : "");
+  const source = setupFieldSource(field);
+  const header = `<span class="setup-field-label"><strong>${escapeHtml(t(labelKey))}</strong>${setupRequirement(requirement)}</span>${source}`;
+  if (fieldType === "bool") {
+    return `
+      <label class="setup-field setup-toggle-field" for="${escapeHtml(id)}">
+        <span>${header}</span>
+        <input id="${escapeHtml(id)}" data-setup-setting-key="${escapeHtml(key)}" data-setup-setting-type="bool" type="checkbox" ${valueIsTruthy(value) ? "checked" : ""} />
+      </label>`;
+  }
+  if (fieldType === "select") {
+    const choices = options || field?.options || [];
+    return `
+      <label class="setup-field" for="${escapeHtml(id)}">
+        <span>${header}</span>
+        <select id="${escapeHtml(id)}" data-setup-setting-key="${escapeHtml(key)}" data-setup-setting-type="select">
+          ${choices.map((option) => `<option value="${escapeHtml(option.value)}" ${String(option.value) === String(value) ? "selected" : ""}>${escapeHtml(option.labelKey ? t(option.labelKey) : option.label)}</option>`).join("")}
+        </select>
+      </label>`;
+  }
+  const secret = fieldType === "secret" || Boolean(field?.secret);
+  const inputType = secret ? "password" : fieldType === "url" ? "url" : fieldType === "tel" ? "tel" : "text";
+  const secretPlaceholder = field?.has_value ? t("setup.secret_configured") : placeholder;
+  return `
+    <label class="setup-field" for="${escapeHtml(id)}">
+      <span>${header}</span>
+      <input
+        id="${escapeHtml(id)}"
+        data-setup-setting-key="${escapeHtml(key)}"
+        data-setup-setting-type="${escapeHtml(secret ? "secret" : fieldType)}"
+        type="${escapeHtml(inputType)}"
+        value="${escapeHtml(value)}"
+        placeholder="${escapeHtml(secret ? secretPlaceholder : placeholder)}"
+        autocomplete="off"
+      />
+    </label>`;
+}
+
+function setupCardHeader(titleKey, requirement = "optional") {
+  return `<div class="setup-card-header"><h4>${escapeHtml(t(titleKey))}</h4>${setupRequirement(requirement)}</div>`;
+}
+
+function renderSetupProviderStep() {
+  const selected = state.setupWizard.provider;
+  return `
+    <section class="setup-card setup-provider-card">
+      ${setupCardHeader("setup.provider_card", "required")}
+      <div class="setup-provider-choices" role="radiogroup" aria-label="${escapeHtml(t("setup.provider_card"))}">
+        <label class="setup-choice-card ${selected === "telnyx" ? "selected" : ""}">
+          <span class="setup-choice-heading"><input type="radio" name="setup-provider" value="telnyx" data-setup-provider ${selected === "telnyx" ? "checked" : ""} /><strong>Telnyx</strong>${setupRequirement("required")}</span>
+          <span>${escapeHtml(t("setup.telnyx_help"))}</span>
+        </label>
+        <label class="setup-choice-card ${selected === "twilio" ? "selected" : ""}">
+          <span class="setup-choice-heading"><input type="radio" name="setup-provider" value="twilio" data-setup-provider ${selected === "twilio" ? "checked" : ""} /><strong>Twilio</strong>${setupRequirement("required")}</span>
+          <span>${escapeHtml(t("setup.twilio_help"))}</span>
+        </label>
+      </div>
+    </section>`;
+}
+
+function setupConnectionResultHtml() {
+  const result = state.setupWizard.connectionTest;
+  if (!result) return `<p class="setup-test-result" role="status">${escapeHtml(t("setup.test_not_run"))}</p>`;
+  return `<p class="setup-test-result ${result.ok ? "success" : "failure"}" role="status">${escapeHtml(result.message)}</p>`;
+}
+
+function renderSetupCredentialsStep() {
+  const telnyx = state.setupWizard.provider === "telnyx";
+  const fields = telnyx
+    ? [
+        setupSettingFieldHtml({ key: "telnyx.api_key", labelKey: "setup.telnyx_api_key", requirement: "required", type: "secret" }),
+        setupSettingFieldHtml({ key: "telnyx.public_key", labelKey: "setup.telnyx_public_key", requirement: "incoming", type: "secret" }),
+      ]
+    : [
+        setupSettingFieldHtml({ key: "twilio.account_sid", labelKey: "setup.twilio_account_sid", requirement: "required" }),
+        setupSettingFieldHtml({ key: "twilio.auth_token", labelKey: "setup.twilio_auth_token", requirement: "required", type: "secret" }),
+      ];
+  return `
+    <section class="setup-card">
+      ${setupCardHeader("setup.credentials_card", "required")}
+      <div class="setup-field-grid">${fields.join("")}</div>
+    </section>
+    <section class="setup-card setup-test-card">
+      ${setupCardHeader("setup.test_title", "optional")}
+      <p>${escapeHtml(t("setup.test_help"))}</p>
+      <div class="setup-test-actions">
+        <button class="small-button" type="button" data-setup-action="test-provider">${escapeHtml(state.setupWizard.busy ? t("setup.testing") : t("setup.test"))}</button>
+        ${setupConnectionResultHtml()}
+      </div>
+    </section>`;
+}
+
+function activeSetupIdentities() {
+  return (state.bootstrap?.identities || []).filter((identity) => identity.is_active);
+}
+
+function setupWebhookUrl() {
+  const path = state.setupWizard.provider === "twilio" ? "/api/twilio/webhook" : "/api/telnyx/webhook";
+  try {
+    return new URL(path, window.location.href).href;
+  } catch (_error) {
+    return path;
+  }
+}
+
+function renderSetupSenderStep() {
+  const identities = activeSetupIdentities();
+  const senderFieldRequirement = identities.length ? "optional" : "required";
+  const identityStatus = identities.length
+    ? t("setup.sender_existing", { count: identities.length })
+    : t("setup.sender_none");
+  return `
+    <section class="setup-card">
+      ${setupCardHeader("setup.sender_card", "required")}
+      <p class="setup-identity-status ${identities.length ? "success" : ""}">${escapeHtml(identityStatus)}</p>
+      ${identities.length ? `<ul class="setup-existing-identities">${identities.map((identity) => `<li><strong>${escapeHtml(identity.label)}</strong><span>${escapeHtml(phoneDisplay(identity.phone_number))}</span></li>`).join("")}</ul>` : ""}
+      <div class="setup-field-grid">
+        <label class="setup-field" for="setupSenderPhone">
+          <span class="setup-field-label"><strong>${escapeHtml(t("setup.sender_phone"))}</strong>${setupRequirement(senderFieldRequirement)}</span>
+          <input id="setupSenderPhone" data-setup-sender-phone type="tel" inputmode="tel" autocomplete="tel" value="${escapeHtml(state.setupWizard.senderPhone)}" placeholder="+15551234567" />
+        </label>
+        <label class="setup-field" for="setupSenderLabel">
+          <span class="setup-field-label"><strong>${escapeHtml(t("setup.sender_label"))}</strong>${setupRequirement("optional")}</span>
+          <input id="setupSenderLabel" data-setup-sender-label type="text" autocomplete="off" value="${escapeHtml(state.setupWizard.senderLabel)}" />
+        </label>
+        <label class="setup-field" for="setupSenderProvider">
+          <span class="setup-field-label"><strong>${escapeHtml(t("setup.sender_provider"))}</strong>${setupRequirement(senderFieldRequirement)}</span>
+          <select id="setupSenderProvider" data-setup-sender-provider>
+            <option value="${escapeHtml(state.setupWizard.provider)}">${state.setupWizard.provider === "twilio" ? "Twilio" : "Telnyx"}</option>
+          </select>
+        </label>
+        <div class="setup-field setup-add-number-field">
+          <span class="setup-field-label"><strong>${escapeHtml(t("setup.add_number"))}</strong>${setupRequirement("optional")}</span>
+          <button class="small-button" type="button" data-setup-action="add-number">${escapeHtml(t("setup.add_number"))}</button>
+        </div>
+      </div>
+    </section>
+    <section class="setup-card setup-webhook-card">
+      ${setupCardHeader("setup.webhook_title", "incoming")}
+      <p>${escapeHtml(t("setup.webhook_help"))}</p>
+      <div class="setup-field setup-webhook-field">
+        <span class="setup-field-label"><strong>${escapeHtml(t("setup.webhook_url"))}</strong>${setupRequirement("incoming")}</span>
+        <div class="setup-copy-row">
+          <input type="url" readonly value="${escapeHtml(setupWebhookUrl())}" aria-label="${escapeHtml(t("setup.webhook_url"))}" />
+          <button class="small-button" type="button" data-setup-action="copy-webhook">${escapeHtml(t("setup.copy"))}</button>
+        </div>
+      </div>
+    </section>`;
+}
+
+function renderSetupContactsFields() {
+  const provider = String(setupDraftValue("contacts.provider", "none"));
+  const fields = [
+    setupSettingFieldHtml({
+      key: "contacts.provider",
+      labelKey: "setup.contacts_provider",
+      requirement: "optional",
+      type: "select",
+      options: [
+        { value: "none", labelKey: "setup.contacts_none" },
+        { value: "fastmail", label: "Fastmail" },
+        { value: "google", label: "Google" },
+      ],
+    }),
+  ];
+  if (provider === "fastmail") {
+    fields.push(setupSettingFieldHtml({ key: "fastmail.api_token", labelKey: "setup.fastmail_token", requirement: "required", type: "secret" }));
+  }
+  if (provider === "google") {
+    fields.push(
+      setupSettingFieldHtml({ key: "google.client_id", labelKey: "setup.google_client_id", requirement: "required" }),
+      setupSettingFieldHtml({ key: "google.client_secret", labelKey: "setup.google_client_secret", requirement: "required", type: "secret" }),
+      setupSettingFieldHtml({ key: "google.refresh_token", labelKey: "setup.google_refresh_token", requirement: "required", type: "secret" }),
+    );
+  }
+  fields.push(setupSettingFieldHtml({ key: "contacts.autosync", labelKey: "setup.contacts_autosync", requirement: "optional", type: "bool" }));
+  return fields.join("");
+}
+
+function renderSetupAppsStep() {
+  const ntfyEnabled = valueIsTruthy(setupDraftValue("notifications.ntfy_enabled", false));
+  const revaiEnabled = setupDraftValue("transcription.voicemail_provider", "provider") === "revai";
+  return `
+    <section class="setup-card">
+      ${setupCardHeader("setup.contacts_title", "optional")}
+      <p>${escapeHtml(t("setup.contacts_help"))}</p>
+      <div class="setup-field-grid">${renderSetupContactsFields()}</div>
+    </section>
+    <section class="setup-card">
+      ${setupCardHeader("setup.ntfy_title", "optional")}
+      <p>${escapeHtml(t("setup.ntfy_help"))}</p>
+      <div class="setup-field-grid">
+        ${setupSettingFieldHtml({ key: "notifications.ntfy_enabled", labelKey: "setup.ntfy_enable", requirement: "optional", type: "bool" })}
+        ${ntfyEnabled ? setupSettingFieldHtml({ key: "notifications.ntfy_endpoint", labelKey: "setup.ntfy_endpoint", requirement: "required", type: "url", placeholder: "https://ntfy.example.com/texts" }) : ""}
+      </div>
+    </section>
+    <section class="setup-card">
+      ${setupCardHeader("setup.revai_title", "optional")}
+      <p>${escapeHtml(t("setup.revai_help"))}</p>
+      <div class="setup-field-grid">
+        <label class="setup-field setup-toggle-field" for="setupRevaiEnabled">
+          <span><span class="setup-field-label"><strong>${escapeHtml(t("setup.revai_enable"))}</strong>${setupRequirement("optional")}</span></span>
+          <input id="setupRevaiEnabled" data-setup-revai-toggle type="checkbox" ${revaiEnabled ? "checked" : ""} />
+        </label>
+        ${revaiEnabled ? setupSettingFieldHtml({ key: "revai.access_token", labelKey: "setup.revai_token", requirement: "required", type: "secret" }) : ""}
+        ${revaiEnabled ? setupSettingFieldHtml({ key: "revai.api_base", labelKey: "setup.revai_api_base", requirement: "optional", type: "url" }) : ""}
+      </div>
+    </section>`;
+}
+
+function setupProviderCredentialsReady() {
+  return state.setupWizard.provider === "twilio"
+    ? setupSettingConfigured("twilio.account_sid") && setupSettingConfigured("twilio.auth_token")
+    : setupSettingConfigured("telnyx.api_key");
+}
+
+function setupIncomingCredentialsReady() {
+  return state.setupWizard.provider === "twilio"
+    ? setupSettingConfigured("twilio.auth_token")
+    : setupSettingConfigured("telnyx.public_key");
+}
+
+function setupEnabledAppsLabel() {
+  const names = [];
+  const contactProvider = String(setupDraftValue("contacts.provider", "none"));
+  if (contactProvider === "fastmail") names.push("Fastmail");
+  if (contactProvider === "google") names.push("Google");
+  if (valueIsTruthy(setupDraftValue("notifications.ntfy_enabled", false))) names.push("ntfy");
+  if (setupDraftValue("transcription.voicemail_provider", "provider") === "revai") names.push("Rev.ai");
+  return names.join(", ") || t("setup.no_optional_apps");
+}
+
+function setupReviewCard(titleKey, requirement, ready, detail, statusKey = null) {
+  return `
+    <article class="setup-review-card ${ready ? "ready" : "warning"}">
+      ${setupCardHeader(titleKey, requirement)}
+      <strong class="setup-review-status">${escapeHtml(t(statusKey || (ready ? "setup.ready" : "setup.needs_attention")))}</strong>
+      <p>${escapeHtml(detail)}</p>
+    </article>`;
+}
+
+function renderSetupReviewStep() {
+  const providerReady = Boolean(state.setupWizard.provider);
+  const credentialsReady = setupProviderCredentialsReady();
+  const senderReady = activeSetupIdentities().length > 0;
+  const incomingReady = setupIncomingCredentialsReady();
+  const test = state.setupWizard.connectionTest;
+  const credentialsStatusReady = credentialsReady && test?.ok !== false;
+  const credentialsDetail = test ? test.message : credentialsReady ? t("setup.saved_not_tested") : t("setup.credentials_required");
+  return `
+    <div class="setup-review-grid">
+      ${setupReviewCard("setup.review_provider", "required", providerReady, state.setupWizard.provider === "twilio" ? "Twilio" : "Telnyx")}
+      ${setupReviewCard("setup.review_credentials", "required", credentialsStatusReady, credentialsDetail)}
+      ${setupReviewCard("setup.review_sender", "required", senderReady, senderReady ? t("setup.sender_existing", { count: activeSetupIdentities().length }) : t("setup.sender_required"))}
+      ${setupReviewCard("setup.review_webhook", "incoming", false, incomingReady ? t("setup.incoming_manual") : t("setup.incoming_missing"), "setup.manual_step")}
+      ${setupReviewCard("setup.review_apps", "optional", true, setupEnabledAppsLabel())}
+    </div>
+    <section class="setup-card setup-finish-card">
+      ${setupCardHeader("setup.finish", "required")}
+      <p>${escapeHtml(t("setup.finish_note"))}</p>
+    </section>`;
+}
+
+function captureSetupWizardDraft() {
+  if (!isSetupWizardOpen()) return;
+  els.setupWizardContent.querySelectorAll("[data-setup-setting-key]").forEach((input) => {
+    const key = input.dataset.setupSettingKey;
+    state.setupWizard.draftSettings[key] = input.dataset.setupSettingType === "bool" ? input.checked : input.value;
+  });
+  const provider = els.setupWizardContent.querySelector("[data-setup-provider]:checked")?.value;
+  if (provider) state.setupWizard.provider = provider;
+  const revai = els.setupWizardContent.querySelector("[data-setup-revai-toggle]");
+  if (revai) state.setupWizard.draftSettings["transcription.voicemail_provider"] = revai.checked ? "revai" : "provider";
+  const senderPhone = els.setupWizardContent.querySelector("[data-setup-sender-phone]");
+  const senderLabel = els.setupWizardContent.querySelector("[data-setup-sender-label]");
+  const senderProvider = els.setupWizardContent.querySelector("[data-setup-sender-provider]");
+  if (senderPhone) state.setupWizard.senderPhone = senderPhone.value;
+  if (senderLabel) state.setupWizard.senderLabel = senderLabel.value;
+  if (senderProvider) state.setupWizard.senderProvider = senderProvider.value;
+}
+
+function showSetupWizardError(message = "", target = null) {
+  state.setupWizard.error = String(message || "");
+  if (els.setupWizardError) els.setupWizardError.textContent = state.setupWizard.error;
+  els.setupWizardContent?.querySelectorAll("[aria-invalid='true']").forEach((input) => {
+    input.removeAttribute("aria-invalid");
+    if (input.getAttribute("aria-describedby") === "setupWizardError") input.removeAttribute("aria-describedby");
+  });
+  if (target) {
+    target.setAttribute("aria-invalid", "true");
+    target.setAttribute("aria-describedby", "setupWizardError");
+    target.focus({ preventScroll: false });
+  }
+}
+
+function renderSetupWizard({ focusHeading = false } = {}) {
+  if (!isSetupWizardOpen()) return;
+  const step = setupWizardStep();
+  els.setupWizardStepLabel.textContent = t("setup.step_count", {
+    current: state.setupWizard.stepIndex + 1,
+    total: SETUP_WIZARD_STEPS.length,
+  });
+  els.setupWizardProgress.innerHTML = SETUP_WIZARD_STEPS.map((item, index) => `
+    <li class="${index < state.setupWizard.stepIndex ? "complete" : index === state.setupWizard.stepIndex ? "active" : ""}" data-setup-step="${escapeHtml(item.id)}" ${index === state.setupWizard.stepIndex ? 'aria-current="step"' : ""}>
+      <span class="setup-progress-number">${index + 1}</span>
+      <span>${escapeHtml(t(item.labelKey))}</span>
+    </li>`).join("");
+  els.setupWizardHeading.textContent = t(step.titleKey);
+  els.setupWizardLead.textContent = t(step.leadKey);
+  if (step.id === "provider") els.setupWizardContent.innerHTML = renderSetupProviderStep();
+  if (step.id === "credentials") els.setupWizardContent.innerHTML = renderSetupCredentialsStep();
+  if (step.id === "sender") els.setupWizardContent.innerHTML = renderSetupSenderStep();
+  if (step.id === "apps") els.setupWizardContent.innerHTML = renderSetupAppsStep();
+  if (step.id === "review") els.setupWizardContent.innerHTML = renderSetupReviewStep();
+  els.setupWizardError.textContent = state.setupWizard.error || "";
+  els.setupWizardBack.disabled = state.setupWizard.busy || state.setupWizard.stepIndex === 0;
+  els.setupWizardSkip.disabled = state.setupWizard.busy;
+  els.setupWizardClose.disabled = state.setupWizard.busy;
+  els.setupWizardNext.disabled = state.setupWizard.busy;
+  els.setupWizardNext.textContent = step.id === "review" ? t("setup.finish") : t("setup.next");
+  if (state.setupWizard.busy) {
+    els.setupWizardCard.setAttribute("aria-busy", "true");
+  } else {
+    els.setupWizardCard.removeAttribute("aria-busy");
+  }
+  els.setupWizardContent.querySelectorAll("input, select, button").forEach((control) => {
+    if (state.setupWizard.busy) control.disabled = true;
+  });
+  if (focusHeading) requestAnimationFrame(() => els.setupWizardHeading?.focus({ preventScroll: true }));
+}
+
+function initializeSetupWizardDraft(settings) {
+  const draftSettings = {};
+  (settings?.sections || []).forEach((section) => {
+    (section.fields || []).forEach((field) => {
+      if (field.secret) return;
+      draftSettings[field.key] = field.type === "bool" ? valueIsTruthy(field.value) : field.value ?? "";
+    });
+  });
+  const configuredProvider = String(draftSettings["messaging.provider"] || state.bootstrap?.messaging_provider || "telnyx");
+  state.setupWizard.settings = settings;
+  state.setupWizard.draftSettings = draftSettings;
+  state.setupWizard.provider = ["telnyx", "twilio"].includes(configuredProvider) ? configuredProvider : "telnyx";
+  state.setupWizard.senderProvider = state.setupWizard.provider;
+  const contactsProvider = String(draftSettings["contacts.provider"] || "none");
+  if (contactsProvider === "auto") {
+    state.setupWizard.draftSettings["contacts.provider"] = ["fastmail", "google"].includes(state.bootstrap?.contacts_provider)
+      ? state.bootstrap.contacts_provider
+      : "none";
+  }
+}
+
+async function openSetupWizard({ automatic = false, initialConversationId = null, restoreFocus = null } = {}) {
+  if (isLimitedUser() || !els.setupWizardModal) return false;
+  if (isSetupWizardOpen()) return true;
+  const focusOrigin = restoreFocus || document.activeElement || els.settingsButton;
+  try {
+    const settings = await api("/api/settings");
+    initializeSetupWizardDraft(settings);
+    state.setupWizard.open = true;
+    state.setupWizard.automatic = Boolean(automatic);
+    state.setupWizard.busy = false;
+    state.setupWizard.stepIndex = 0;
+    state.setupWizard.connectionTest = null;
+    state.setupWizard.senderPhone = "";
+    state.setupWizard.senderLabel = "";
+    state.setupWizard.error = "";
+    state.setupWizard.restoreFocus = focusOrigin;
+    state.setupWizard.initialViewPending = Boolean(automatic);
+    state.setupWizard.initialConversationId = initialConversationId;
+    els.setupWizardModal.classList.remove("hidden");
+    document.body.classList.add("setup-wizard-open");
+    els.appShell?.toggleAttribute("inert", true);
+    syncNativePullRefreshEnabled();
+    renderSetupWizard({ focusHeading: true });
+    return true;
+  } catch (error) {
+    toast(error.message);
+    requestAnimationFrame(() => focusOrigin?.isConnected && focusOrigin.focus({ preventScroll: true }));
+    return false;
+  }
+}
+
+async function resumeInitialViewAfterSetup(initialConversationId) {
+  await initializeInitialView(initialConversationId, { afterSetup: true });
+}
+
+function closeSetupWizard({ restoreFocus = true } = {}) {
+  if (!isSetupWizardOpen()) return;
+  const initialViewPending = state.setupWizard.initialViewPending;
+  const initialConversationId = state.setupWizard.initialConversationId;
+  const focusTarget = state.setupWizard.restoreFocus;
+  blurActiveElementWithin(els.setupWizardModal);
+  els.setupWizardModal.classList.add("hidden");
+  document.body.classList.remove("setup-wizard-open");
+  els.appShell?.removeAttribute("inert");
+  state.setupWizard.open = false;
+  state.setupWizard.automatic = false;
+  state.setupWizard.busy = false;
+  state.setupWizard.settings = null;
+  state.setupWizard.draftSettings = {};
+  state.setupWizard.connectionTest = null;
+  state.setupWizard.senderPhone = "";
+  state.setupWizard.senderLabel = "";
+  state.setupWizard.restoreFocus = null;
+  state.setupWizard.initialViewPending = false;
+  state.setupWizard.initialConversationId = null;
+  syncNativePullRefreshEnabled();
+  if (initialViewPending) {
+    resumeInitialViewAfterSetup(initialConversationId).catch((error) => toast(error.message));
+  } else if (restoreFocus) {
+    requestAnimationFrame(() => (focusTarget?.isConnected ? focusTarget : els.settingsButton)?.focus({ preventScroll: true }));
+  }
+}
+
+async function updateSetupWizardStatus(status) {
+  const payload = await api("/api/setup/status", {
+    method: "POST",
+    body: JSON.stringify({ status }),
+  });
+  if (state.bootstrap) state.bootstrap.setup_wizard = payload.setup_wizard;
+  return payload;
+}
+
+async function dismissSetupWizard() {
+  if (state.setupWizard.busy) return;
+  state.setupWizard.busy = true;
+  state.setupWizard.error = "";
+  renderSetupWizard();
+  try {
+    await updateSetupWizardStatus("dismissed");
+    closeSetupWizard();
+    toast(t("setup.dismissed"));
+  } catch (error) {
+    state.setupWizard.busy = false;
+    showSetupWizardError(error.message);
+    renderSetupWizard();
+  }
+}
+
+async function requestSetupWizardClose() {
+  if (state.setupWizard.automatic) {
+    await dismissSetupWizard();
+    return;
+  }
+  closeSetupWizard();
+}
+
+function captureSetupFieldValues(keys) {
+  // The pre-busy draft is the canonical payload; do not recapture while an async step is in flight.
+  const settings = {};
+  keys.forEach((key) => {
+    if (!setupDraftHas(key)) return;
+    const field = setupSettingDefinition(key);
+    const value = state.setupWizard.draftSettings[key];
+    if (field?.secret && !String(value || "").trim()) return;
+    if (field?.type === "bool" && valueIsTruthy(value) === valueIsTruthy(field.value)) return;
+    if (field && !field.secret && field.type !== "bool" && String(value ?? "") === String(field.value ?? "")) return;
+    settings[key] = value;
+  });
+  return settings;
+}
+
+async function saveSetupSettings(keys) {
+  const settings = captureSetupFieldValues(keys);
+  if (!Object.keys(settings).length) return state.setupWizard.settings;
+  const payload = await api("/api/settings", {
+    method: "POST",
+    body: JSON.stringify({ settings, clear: [] }),
+  });
+  state.setupWizard.settings = payload;
+  if (state.bootstrap) {
+    state.bootstrap.settings = payload;
+    if (Object.prototype.hasOwnProperty.call(settings, "messaging.provider")) {
+      state.bootstrap.messaging_provider = settings["messaging.provider"];
+    }
+  }
+  Object.keys(settings).forEach((key) => {
+    if (setupSettingDefinition(key)?.secret) state.setupWizard.draftSettings[key] = "";
+  });
+  return payload;
+}
+
+function setupCredentialKeys() {
+  return state.setupWizard.provider === "twilio"
+    ? ["messaging.provider", "twilio.account_sid", "twilio.auth_token"]
+    : ["messaging.provider", "telnyx.api_key", "telnyx.public_key"];
+}
+
+function firstSetupInputForKey(key) {
+  return els.setupWizardContent?.querySelector(`[data-setup-setting-key="${CSS.escape(key)}"]`) || null;
+}
+
+function validateSetupCredentials() {
+  captureSetupWizardDraft();
+  const requiredKeys = state.setupWizard.provider === "twilio"
+    ? ["twilio.account_sid", "twilio.auth_token"]
+    : ["telnyx.api_key"];
+  const missing = requiredKeys.find((key) => !setupSettingConfigured(key));
+  if (!missing) return true;
+  showSetupWizardError(t("setup.credentials_required"), firstSetupInputForKey(missing));
+  return false;
+}
+
+async function testSetupProviderConnection() {
+  captureSetupWizardDraft();
+  const provider = state.setupWizard.provider;
+  const body = { provider };
+  if (provider === "telnyx") {
+    const apiKey = String(setupDraftValue("telnyx.api_key", "")).trim();
+    if (apiKey) body.api_key = apiKey;
+  } else {
+    const accountSid = String(setupDraftValue("twilio.account_sid", "")).trim();
+    const authToken = String(setupDraftValue("twilio.auth_token", "")).trim();
+    if (accountSid) body.account_sid = accountSid;
+    if (authToken) body.auth_token = authToken;
+  }
+  state.setupWizard.busy = true;
+  state.setupWizard.error = "";
+  renderSetupWizard();
+  try {
+    const payload = await api("/api/setup/provider-test", {
+      method: "POST",
+      body: JSON.stringify(body),
+    });
+    state.setupWizard.connectionTest = { provider, ok: Boolean(payload.ok), message: payload.message || t("setup.ready") };
+  } catch (error) {
+    state.setupWizard.connectionTest = { provider, ok: false, message: error.message };
+  } finally {
+    state.setupWizard.busy = false;
+    renderSetupWizard();
+    requestAnimationFrame(() => els.setupWizardContent?.querySelector("[data-setup-action='test-provider']")?.focus());
+  }
+}
+
+function validateSetupSenderNumber({ requireNew = false } = {}) {
+  captureSetupWizardDraft();
+  const phoneInput = els.setupWizardContent?.querySelector("[data-setup-sender-phone]");
+  const rawPhone = state.setupWizard.senderPhone.trim();
+  if (!rawPhone) {
+    if (!requireNew && activeSetupIdentities().length > 0) return true;
+    showSetupWizardError(t("setup.sender_required"), phoneInput);
+    return false;
+  }
+  if (!isUsableDraftPhone(normalizeDraftPhone(rawPhone))) {
+    showSetupWizardError(t("setup.sender_required"), phoneInput);
+    return false;
+  }
+  return true;
+}
+
+async function createSetupIdentity() {
+  captureSetupWizardDraft();
+  const rawPhone = state.setupWizard.senderPhone.trim();
+  if (!rawPhone) return activeSetupIdentities().length > 0;
+  const normalized = normalizeDraftPhone(rawPhone);
+  if (!isUsableDraftPhone(normalized)) {
+    showSetupWizardError(t("setup.sender_required"), els.setupWizardContent.querySelector("[data-setup-sender-phone]"));
+    return false;
+  }
+  const payload = await api("/api/identities", {
+    method: "POST",
+    body: JSON.stringify({
+      phone_number: rawPhone,
+      label: state.setupWizard.senderLabel,
+      provider: state.setupWizard.senderProvider,
+    }),
+  });
+  state.bootstrap = await api("/api/bootstrap");
+  applyRuntimeSettings();
+  renderBootstrap({ forceIdentities: true });
+  state.setupWizard.senderPhone = "";
+  state.setupWizard.senderLabel = "";
+  toast(payload.identity ? t("setup.number_added") : t("identities.added"));
+  return true;
+}
+
+async function addSetupSenderNumber() {
+  if (state.setupWizard.busy || !validateSetupSenderNumber({ requireNew: true })) return;
+  state.setupWizard.busy = true;
+  state.setupWizard.error = "";
+  renderSetupWizard();
+  let failed = false;
+  try {
+    await createSetupIdentity();
+  } catch (error) {
+    failed = true;
+    state.setupWizard.error = error.message;
+  } finally {
+    state.setupWizard.busy = false;
+    renderSetupWizard({ focusHeading: failed });
+    if (!failed) {
+      requestAnimationFrame(() => els.setupWizardContent?.querySelector("[data-setup-sender-phone]")?.focus({ preventScroll: true }));
+    }
+  }
+}
+
+function setupAppsKeys() {
+  const keys = [
+    "contacts.provider",
+    "contacts.autosync",
+    "notifications.ntfy_enabled",
+    "transcription.voicemail_provider",
+  ];
+  const contactsProvider = String(setupDraftValue("contacts.provider", "none"));
+  if (contactsProvider === "fastmail") keys.push("fastmail.api_token");
+  if (contactsProvider === "google") keys.push("google.client_id", "google.client_secret", "google.refresh_token");
+  if (valueIsTruthy(setupDraftValue("notifications.ntfy_enabled", false))) keys.push("notifications.ntfy_endpoint");
+  if (setupDraftValue("transcription.voicemail_provider", "provider") === "revai") {
+    keys.push("revai.access_token", "revai.api_base");
+  }
+  return keys;
+}
+
+function validateSetupApps() {
+  captureSetupWizardDraft();
+  const contactsProvider = String(setupDraftValue("contacts.provider", "none"));
+  let missing = "";
+  if (contactsProvider === "fastmail" && !setupSettingConfigured("fastmail.api_token") && !state.bootstrap?.contact_providers?.fastmail) {
+    missing = "fastmail.api_token";
+  }
+  if (contactsProvider === "google" && !state.bootstrap?.contact_providers?.google) {
+    missing = ["google.client_id", "google.client_secret", "google.refresh_token"].find((key) => !setupSettingConfigured(key)) || "";
+  }
+  if (!missing && valueIsTruthy(setupDraftValue("notifications.ntfy_enabled", false)) && !String(setupDraftValue("notifications.ntfy_endpoint", "")).trim()) {
+    missing = "notifications.ntfy_endpoint";
+  }
+  if (!missing && setupDraftValue("transcription.voicemail_provider", "provider") === "revai" && !setupSettingConfigured("revai.access_token")) {
+    missing = "revai.access_token";
+  }
+  if (!missing) return true;
+  showSetupWizardError(t("setup.app_credentials_required"), firstSetupInputForKey(missing));
+  return false;
+}
+
+async function finishSetupWizard() {
+  if (!setupProviderCredentialsReady()) {
+    state.setupWizard.stepIndex = 1;
+    state.setupWizard.error = t("setup.credentials_required");
+    renderSetupWizard({ focusHeading: true });
+    return;
+  }
+  if (!activeSetupIdentities().length) {
+    state.setupWizard.stepIndex = 2;
+    state.setupWizard.error = t("setup.sender_required");
+    renderSetupWizard({ focusHeading: true });
+    return;
+  }
+  state.setupWizard.busy = true;
+  state.setupWizard.error = "";
+  renderSetupWizard();
+  try {
+    await updateSetupWizardStatus("completed");
+    closeSetupWizard();
+    toast(t("setup.completed"));
+  } catch (error) {
+    state.setupWizard.busy = false;
+    showSetupWizardError(error.message);
+    renderSetupWizard();
+  }
+}
+
+async function advanceSetupWizard() {
+  if (state.setupWizard.busy) return;
+  captureSetupWizardDraft();
+  showSetupWizardError("");
+  const step = setupWizardStep().id;
+  if (step === "review") {
+    await finishSetupWizard();
+    return;
+  }
+  if (step === "credentials" && !validateSetupCredentials()) return;
+  if (step === "sender" && !validateSetupSenderNumber()) return;
+  if (step === "apps" && !validateSetupApps()) return;
+  state.setupWizard.busy = true;
+  renderSetupWizard();
+  try {
+    if (step === "provider") {
+      if (!state.setupWizard.provider) throw new Error(t("setup.provider_required"));
+      state.setupWizard.draftSettings["messaging.provider"] = state.setupWizard.provider;
+      await saveSetupSettings(["messaging.provider"]);
+      state.setupWizard.senderProvider = state.setupWizard.provider;
+    }
+    if (step === "credentials") {
+      await saveSetupSettings(setupCredentialKeys());
+    }
+    if (step === "sender") {
+      await createSetupIdentity();
+    }
+    if (step === "apps") {
+      await saveSetupSettings(setupAppsKeys());
+    }
+    state.setupWizard.stepIndex += 1;
+    state.setupWizard.error = "";
+  } catch (error) {
+    state.setupWizard.error = error.message;
+  } finally {
+    state.setupWizard.busy = false;
+    renderSetupWizard({ focusHeading: true });
+  }
+}
+
+function retreatSetupWizard() {
+  if (state.setupWizard.busy || state.setupWizard.stepIndex <= 0) return;
+  captureSetupWizardDraft();
+  state.setupWizard.stepIndex -= 1;
+  state.setupWizard.error = "";
+  renderSetupWizard({ focusHeading: true });
+}
+
+function setupWizardFocusableElements() {
+  return [...(els.setupWizardCard?.querySelectorAll("button, input, select, textarea, [href], [tabindex]:not([tabindex='-1'])") || [])]
+    .filter((element) => !element.disabled && !element.hidden && element.getAttribute("aria-hidden") !== "true");
+}
+
+function trapSetupWizardFocus(event) {
+  if (event.key !== "Tab" || !isSetupWizardOpen()) return false;
+  const focusable = setupWizardFocusableElements();
+  if (!focusable.length) {
+    event.preventDefault();
+    els.setupWizardHeading?.focus();
+    return true;
+  }
+  const first = focusable[0];
+  const last = focusable[focusable.length - 1];
+  const activeIsFocusable = focusable.includes(document.activeElement);
+  if (event.shiftKey && (document.activeElement === first || !activeIsFocusable)) {
+    event.preventDefault();
+    last.focus();
+    return true;
+  }
+  if (!event.shiftKey && (document.activeElement === last || !activeIsFocusable)) {
+    event.preventDefault();
+    first.focus();
+    return true;
+  }
+  return false;
+}
+
+async function maybeAutoOpenSetupWizard(initialConversationId = initialConversationIdFromLocation()) {
+  if (isLimitedUser() || !state.bootstrap?.setup_wizard?.auto_open) return false;
+  return openSetupWizard({ automatic: true, initialConversationId, restoreFocus: els.settingsButton });
+}
+
+function refocusSetupWizardControl(selector) {
+  requestAnimationFrame(() => els.setupWizardContent?.querySelector(selector)?.focus({ preventScroll: true }));
+}
+
+function handleSetupWizardContentInput(event) {
+  captureSetupWizardDraft();
+  const key = event.target.closest("[data-setup-setting-key]")?.dataset.setupSettingKey || "";
+  if (["telnyx.api_key", "twilio.account_sid", "twilio.auth_token"].includes(key)) {
+    state.setupWizard.connectionTest = null;
+    const result = els.setupWizardContent?.querySelector(".setup-test-result");
+    if (result) {
+      result.className = "setup-test-result";
+      result.textContent = t("setup.test_not_run");
+    }
+  }
+}
+
+function handleSetupWizardContentChange(event) {
+  const provider = event.target.closest("[data-setup-provider]");
+  if (provider) {
+    captureSetupWizardDraft();
+    state.setupWizard.provider = provider.value;
+    state.setupWizard.senderProvider = provider.value;
+    state.setupWizard.draftSettings["messaging.provider"] = provider.value;
+    state.setupWizard.connectionTest = null;
+    state.setupWizard.error = "";
+    renderSetupWizard();
+    refocusSetupWizardControl(`[data-setup-provider][value="${provider.value}"]`);
+    return;
+  }
+  const setting = event.target.closest("[data-setup-setting-key]");
+  const revaiToggle = event.target.closest("[data-setup-revai-toggle]");
+  captureSetupWizardDraft();
+  if (setting && ["contacts.provider", "notifications.ntfy_enabled"].includes(setting.dataset.setupSettingKey)) {
+    if (setting.dataset.setupSettingKey === "contacts.provider") {
+      const contactsProvider = String(setupDraftValue("contacts.provider", "none"));
+      if (contactsProvider !== "fastmail") delete state.setupWizard.draftSettings["fastmail.api_token"];
+      if (contactsProvider !== "google") {
+        delete state.setupWizard.draftSettings["google.client_secret"];
+        delete state.setupWizard.draftSettings["google.refresh_token"];
+      }
+    }
+    state.setupWizard.error = "";
+    renderSetupWizard();
+    refocusSetupWizardControl(`[data-setup-setting-key="${setting.dataset.setupSettingKey}"]`);
+  } else if (revaiToggle) {
+    if (!revaiToggle.checked) delete state.setupWizard.draftSettings["revai.access_token"];
+    state.setupWizard.error = "";
+    renderSetupWizard();
+    refocusSetupWizardControl("[data-setup-revai-toggle]");
+  }
+}
+
+async function copySetupWebhook() {
+  const value = setupWebhookUrl();
+  try {
+    await navigator.clipboard.writeText(value);
+    toast(t("security.copied"));
+  } catch (_error) {
+    toast(value);
+  }
+}
+
+function handleSetupWizardContentClick(event) {
+  const action = event.target.closest("[data-setup-action]")?.dataset.setupAction;
+  if (!action) return;
+  if (action === "test-provider") {
+    testSetupProviderConnection().catch((error) => showSetupWizardError(error.message));
+  } else if (action === "add-number") {
+    addSetupSenderNumber().catch((error) => showSetupWizardError(error.message));
+  } else if (action === "copy-webhook") {
+    copySetupWebhook().catch((error) => toast(error.message));
+  }
+}
+
+async function initializeInitialView(initialConversationId, { afterSetup = false } = {}) {
+  if (initialConversationId) {
+    await openConversation(initialConversationId, { updateHistory: false });
+    clearInitialConversationUrl(initialConversationId);
+  } else if (isDesktopLayout() && state.conversations[0]) {
+    await openConversation(state.conversations[0].id);
+  } else if (!state.conversations[0]) {
+    startNewConversation({ focusRecipient: !(afterSetup && !isDesktopLayout()) });
+  } else {
+    setMobileThreadOpen(false);
+  }
 }
 
 function limitedUserPayload(card, { creating = false } = {}) {
@@ -4145,41 +5378,66 @@ function renderGroupMemberSuggestions() {
   }
 }
 
+function groupMemberSelfParticipants(conversation = groupMemberSourceConversation()) {
+  return (conversation?.participants || []).filter((participant) => participant.role === "self");
+}
+
 function renderGroupMembersModal() {
   const participants = state.groupMemberDraft;
+  const selfParticipants = groupMemberSelfParticipants();
+  const listedParticipants = [...participants, ...selfParticipants];
   const canRemove = participants.length > 1;
   const persistedPhones = new Set(state.groupMemberOriginalPhones);
-  els.groupMembersSummary.textContent = t("group.members_count", { count: participants.length });
-  els.groupMembersList.innerHTML = participants
+  els.groupMembersSummary.textContent = t("group.members_count", { count: listedParticipants.length });
+  els.groupMembersList.innerHTML = listedParticipants
     .map((participant) => {
+      const isSelf = participant.role === "self";
       const savedName = participantSavedName(participant);
-      const displayName = savedName || t("group.unnamed_member");
-      const accessibleName = savedName || phoneDisplay(participant.phone_number);
+      const displayName = isSelf
+        ? savedName
+          ? `${savedName} · ${t("group.you")}`
+          : t("group.you")
+        : savedName || t("group.unnamed_member");
+      const accessibleName = isSelf ? t("group.you") : savedName || phoneDisplay(participant.phone_number);
       const color = participantColor(participant);
-      const canSetColor = persistedPhones.has(participant.phone_number);
-      return `
-        <article class="group-member-row" role="listitem">
-          <button
+      const canSetColor = !isSelf && persistedPhones.has(participant.phone_number);
+      const memberCopy = `
+        <span class="avatar group-member-avatar" aria-hidden="true">${escapeHtml(
+          participantInitials(participant),
+        )}</span>
+        <span class="group-member-copy">
+          <strong>${escapeHtml(displayName)}</strong>
+          <span>${escapeHtml(phoneDisplay(participant.phone_number))}</span>
+        </span>`;
+      const contactControl = isSelf
+        ? `<div class="group-member-contact group-member-self-contact" style="--participant-color:${escapeHtml(
+            color,
+          )}">${memberCopy}</div>`
+        : `<button
             class="group-member-contact"
             type="button"
             data-rename-group-member="${escapeHtml(participant.phone_number)}"
             title="${escapeHtml(t("group.rename_member", { name: accessibleName }))}"
             aria-label="${escapeHtml(t("group.rename_member", { name: accessibleName }))}"
             style="--participant-color:${escapeHtml(color)}"
-          >
-            <span class="avatar group-member-avatar" aria-hidden="true">${escapeHtml(
-              participantInitials(participant),
-            )}</span>
-            <span class="group-member-copy">
-              <strong>${escapeHtml(displayName)}</strong>
-              <span>${escapeHtml(phoneDisplay(participant.phone_number))}</span>
-            </span>
-          </button>
+          >${memberCopy}</button>`;
+      const removeAttributes = isSelf
+        ? `disabled title="${escapeHtml(t("group.cannot_remove_self"))}" aria-label="${escapeHtml(
+            t("group.cannot_remove_self"),
+          )}"`
+        : `data-remove-group-member="${escapeHtml(participant.phone_number)}" title="${escapeHtml(
+            t("group.remove_member", { name: accessibleName }),
+          )}" aria-label="${escapeHtml(t("group.remove_member", { name: accessibleName }))}" ${
+            canRemove ? "" : "disabled"
+          }`;
+      return `
+        <article class="group-member-row" role="listitem" data-group-member-role="${isSelf ? "self" : "participant"}">
+          ${contactControl}
           <input
             class="group-member-color"
             type="color"
             value="${escapeHtml(color)}"
-            data-group-member-color="${escapeHtml(participant.phone_number)}"
+            ${isSelf ? "" : `data-group-member-color="${escapeHtml(participant.phone_number)}"`}
             title="${escapeHtml(t("group.member_color", { name: accessibleName }))}"
             aria-label="${escapeHtml(t("group.member_color", { name: accessibleName }))}"
             ${canSetColor ? "" : "disabled"}
@@ -4187,10 +5445,7 @@ function renderGroupMembersModal() {
           <button
             class="small-button danger-button group-member-remove"
             type="button"
-            data-remove-group-member="${escapeHtml(participant.phone_number)}"
-            title="${escapeHtml(t("group.remove_member", { name: accessibleName }))}"
-            aria-label="${escapeHtml(t("group.remove_member", { name: accessibleName }))}"
-            ${canRemove ? "" : "disabled"}
+            ${removeAttributes}
           >×</button>
         </article>`;
     })
@@ -4566,12 +5821,22 @@ function isContactNameModalOpen() {
   return Boolean(els.contactNameModal && !els.contactNameModal.classList.contains("hidden"));
 }
 
+function closeInlineContactNameEditor() {
+  if (els.contactNameForm.classList.contains("hidden")) return false;
+  blurActiveElementWithin(els.contactNameForm);
+  els.contactNameForm.classList.add("hidden");
+  state.contactNameParticipantPhone = "";
+  state.contactNameEditingConversationId = null;
+  return true;
+}
+
 function closeContactNameModal({ restoreFocus = false } = {}) {
   if (!els.contactNameModal) return;
   const groupMemberPhone = state.groupMemberContactEditingPhone;
   blurActiveElementWithin(els.contactNameModal);
   els.contactNameModal.classList.add("hidden");
   state.contactNameParticipantPhone = "";
+  state.contactNameEditingConversationId = null;
   state.groupMemberContactEditingPhone = "";
   if (groupMemberPhone && groupMemberSourceConversation() && els.groupMembersModal) {
     renderGroupMembersModal();
@@ -4592,8 +5857,9 @@ function closeContactNameModal({ restoreFocus = false } = {}) {
 
 function openContactNameModal(participant) {
   if (!participant || !els.contactNameModal || !els.contactNameModalInput) return;
+  closeInlineContactNameEditor();
   state.contactNameParticipantPhone = participant.phone_number;
-  els.contactNameForm.classList.add("hidden");
+  state.contactNameEditingConversationId = Number(state.currentConversation?.id) || null;
   setGroupNameEditor(false);
   els.contactNameModalInput.value = participantSavedName(participant);
   els.contactNameModal.classList.remove("hidden");
@@ -4626,7 +5892,7 @@ function conversationIsRead(conversation) {
 
 function setContactNameEditor(visible, participant = currentDirectParticipant()) {
   if (!participant || !visible) {
-    els.contactNameForm.classList.add("hidden");
+    closeInlineContactNameEditor();
     closeContactNameModal();
     return;
   }
@@ -4637,6 +5903,7 @@ function setContactNameEditor(visible, participant = currentDirectParticipant())
   }
   closeContactNameModal();
   state.contactNameParticipantPhone = participant.phone_number;
+  state.contactNameEditingConversationId = Number(state.currentConversation?.id) || null;
   els.contactNameInput.value = participantSavedName(participant);
   els.contactNameForm.classList.remove("hidden");
   els.contactNameInput.focus();
@@ -5770,6 +7037,12 @@ function renderThreadHeader() {
   }
   const conversation = state.currentConversation;
   if (
+    state.contactNameEditingConversationId &&
+    state.contactNameEditingConversationId !== Number(conversation.id)
+  ) {
+    setContactNameEditor(false);
+  }
+  if (
     state.groupNameEditingConversationId &&
     state.groupNameEditingConversationId !== Number(conversation.id)
   ) {
@@ -6436,6 +7709,16 @@ function commitRenderedInboundWatermark(messages) {
   renderReadStateButton(state.currentConversation);
 }
 
+function messageCanBeRetried(message) {
+  return Boolean(
+    message?.id &&
+      message.direction === "outbound" &&
+      message.status_kind === "failed" &&
+      message.source !== "scheduled" &&
+      !isFaxMessage(message),
+  );
+}
+
 function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
   invalidateMessageLayoutCorrections();
   state.messageRenderGeneration += 1;
@@ -6495,8 +7778,10 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
       const statusKind = message.status_kind || "neutral";
       const statusLabel = localizedStatusLabel(message.status, message.status_label || message.status || "");
       const statusDetail = message.status_detail || "";
+      const messageId = message.id !== undefined && message.id !== null ? String(message.id) : "";
       const scheduledMessageId = message.scheduled_message_id ? String(message.scheduled_message_id) : "";
       const isQueuedScheduledMessage = Boolean(scheduledMessageId) && message.source === "scheduled" && message.status === "scheduled";
+      const isFailedScheduledMessage = Boolean(scheduledMessageId) && message.source === "scheduled" && statusKind === "failed";
       const queuedDetail = isQueuedScheduledMessage
         ? `<div class="message-queue-detail">${escapeHtml(t("schedule.queued_for", { time: formatTime(message.occurred_at, true) }))}</div>`
         : "";
@@ -6506,8 +7791,15 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
       const sendScheduledNowAction = isQueuedScheduledMessage
         ? `<button class="message-inline-action primary-inline-action" type="button" data-send-scheduled-id="${escapeHtml(scheduledMessageId)}">${escapeHtml(t("schedule.send_now"))}</button>`
         : "";
-      const scheduledActions = sendScheduledNowAction || cancelScheduledAction
-        ? `<span class="message-inline-actions">${sendScheduledNowAction}${cancelScheduledAction}</span>`
+      const retryScheduledAction = isFailedScheduledMessage
+        ? `<button class="message-inline-action primary-inline-action" type="button" data-send-scheduled-id="${escapeHtml(scheduledMessageId)}">${escapeHtml(t("message.retry"))}</button>`
+        : "";
+      const retryingMessage = state.retryingMessageIds.has(messageId);
+      const retryMessageAction = messageCanBeRetried(message)
+        ? `<button class="message-inline-action primary-inline-action" type="button" data-retry-message-id="${escapeHtml(messageId)}"${retryingMessage ? ' disabled aria-busy="true"' : ""}>${escapeHtml(t(retryingMessage ? "message.retrying" : "message.retry"))}</button>`
+        : "";
+      const inlineActions = sendScheduledNowAction || cancelScheduledAction || retryScheduledAction || retryMessageAction
+        ? `<span class="message-inline-actions">${sendScheduledNowAction}${cancelScheduledAction}${retryScheduledAction}${retryMessageAction}</span>`
         : "";
       const hasAudioAttachment = messageAttachments.some((attachment) => isAudioAttachment(attachment, mediaUrl(attachment)));
       const currentSender = participantByPhone(message.from_number);
@@ -6525,7 +7817,6 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
           ? ` style="--message-participant:${escapeHtml(senderColor)}"`
           : "";
       const canReact = messageCanBeReactedTo(message);
-      const messageId = message.id !== undefined && message.id !== null ? String(message.id) : "";
       const isSearchTarget = Boolean(messageId && messageId === state.searchTargetMessageId);
       const isSparkling = Number(message._sparkleUntil || 0) > Date.now();
       const assignmentBadge = limitedAssignmentBadgeHtml(
@@ -6558,7 +7849,7 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
                 ${assignmentBadge}
                 <time>${escapeHtml(formatTime(message.occurred_at))}</time>
                 <span class="message-status ${escapeHtml(statusKind)}" title="${escapeHtml(statusDetail)}">${escapeHtml(statusLabel)}</span>
-                ${scheduledActions}
+                ${inlineActions}
               </div>
             </div>
             ${reactions}
@@ -7080,6 +8371,10 @@ function handleComposerTextInput() {
   restoreComposerInputScrollGuard();
   requestAnimationFrame(() => restoreComposerInputScrollGuard());
   showComposerError("");
+  // Keep the in-memory draft current while the field is focused. Conversation
+  // loads and live refreshes can finish after typing starts, so a blur-only
+  // snapshot may be stale by the time their reconciliation work completes.
+  saveComposerDraftForCurrentRecipients();
 }
 
 function handleMessagesScroll() {
@@ -7151,6 +8446,17 @@ function runHotkey(event) {
 }
 
 function handleGlobalKeydown(event) {
+  if (isSetupWizardOpen()) {
+    if (event.key === "Tab") {
+      trapSetupWizardFocus(event);
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      requestSetupWizardClose().catch((error) => toast(error.message));
+    }
+    return;
+  }
   const settingsOpen = !els.settingsModal.classList.contains("hidden");
   if (settingsOpen) {
     if (event.key === "Escape") {
@@ -7230,12 +8536,6 @@ function handleGlobalKeydown(event) {
   runHotkey(event);
 }
 
-function hasPendingOutboundMessages() {
-  return state.messages.some(
-    (message) => message.direction === "outbound" && PENDING_MESSAGE_STATUSES.has(message.status || ""),
-  );
-}
-
 function clearStatusPoll() {
   if (state.statusPollTimer) {
     clearTimeout(state.statusPollTimer);
@@ -7243,12 +8543,32 @@ function clearStatusPoll() {
   }
 }
 
+function conversationThreadIsVisible() {
+  return Boolean(state.currentConversationId) &&
+    (isDesktopLayout() || document.body.classList.contains("mobile-thread-open"));
+}
+
 function scheduleStatusPoll() {
   clearStatusPoll();
-  if (state.pendingConversationId || !state.currentConversationId || !hasPendingOutboundMessages() || document.hidden) return;
+  const globalPollIsFrequentEnough =
+    state.autoRefreshSeconds > 0 && state.autoRefreshSeconds <= MIN_AUTO_REFRESH_SECONDS;
+  if (
+    state.pendingConversationId ||
+    state.openConversationController ||
+    !conversationThreadIsVisible() ||
+    globalPollIsFrequentEnough ||
+    document.hidden
+  ) {
+    return;
+  }
   state.statusPollTimer = setTimeout(() => {
-    refreshCurrentConversationStatus({ passive: true }).catch((error) => toast(error.message));
-  }, 5000);
+    state.statusPollTimer = null;
+    pollForChanges({ passive: true })
+      .catch((error) => toast(error.message))
+      .finally(() => {
+        if (!state.statusPollTimer) scheduleStatusPoll();
+      });
+  }, MIN_AUTO_REFRESH_SECONDS * 1000);
 }
 
 function clearAutoRefresh() {
@@ -7338,18 +8658,21 @@ function messageChronologyKey(message) {
 }
 
 function mergeRefreshedMessageTail(previousMessages = [], nextMessages = []) {
-  if (!previousMessages.length || !nextMessages.length) return nextMessages;
+  if (!previousMessages.length) return nextMessages;
+  const retryableOptimisticMessages = previousMessages.filter(
+    (message) =>
+      message.source === "optimistic" &&
+      (message.status === "sending" || message.status_kind === "failed"),
+  );
+  if (!nextMessages.length) return retryableOptimisticMessages;
   const previousByKey = new Map(previousMessages.map((message) => [messageIdentityKey(message), message]));
   const refreshedMessages = nextMessages.map((message) => {
     const previous = previousByKey.get(messageIdentityKey(message));
     return previous?._sparkleUntil ? { ...message, _sparkleUntil: previous._sparkleUntil } : message;
   });
   const nextKeys = new Set(refreshedMessages.map(messageIdentityKey).filter(Boolean));
-  const unresolvedOptimisticMessages = previousMessages.filter(
-    (message) =>
-      message.source === "optimistic" &&
-      message.status === "sending" &&
-      !nextKeys.has(messageIdentityKey(message)),
+  const unresolvedOptimisticMessages = retryableOptimisticMessages.filter(
+    (message) => !nextKeys.has(messageIdentityKey(message)),
   );
   const overlapIndex = previousMessages.findIndex((message) => nextKeys.has(messageIdentityKey(message)));
   const prefix =
@@ -7421,32 +8744,33 @@ async function performChangePoll({ force = false, passive = true } = {}) {
   const previous = state.refreshTokens || {};
   const previousConversationId = state.refreshConversationId;
   const hasPrevious = Object.keys(previous).length > 0;
-  state.refreshTokens = payload.tokens || {};
-  state.refreshConversationId = conversationId;
+  const nextTokens = payload.tokens || {};
 
-  const bootstrapChanged = force || !hasPrevious || previous.bootstrap !== state.refreshTokens.bootstrap;
-  const listChanged = force || !hasPrevious || previous.list !== state.refreshTokens.list;
+  const bootstrapChanged = force || !hasPrevious || previous.bootstrap !== nextTokens.bootstrap;
+  const listChanged = force || !hasPrevious || previous.list !== nextTokens.list;
   const conversationChanged =
     Boolean(conversationId) &&
     state.currentConversationId === conversationId &&
     (force ||
       !hasPrevious ||
       Number(previousConversationId) !== Number(conversationId) ||
-      previous.conversation !== state.refreshTokens.conversation);
+      previous.conversation !== nextTokens.conversation);
 
   const refreshes = [];
+  let conversationRefresh = null;
+  let listRefresh = null;
   if (conversationChanged && state.currentConversationId === conversationId) {
-    refreshes.push(refreshCurrentConversationStatus({ knownChanged: true, force, passive }));
+    conversationRefresh = refreshCurrentConversationStatus({ knownChanged: true, force, passive });
+    refreshes.push(conversationRefresh);
   }
   if (listChanged) {
-    refreshes.push(
-      loadConversations({
-        append: false,
-        preserveScroll: true,
-        limit: Math.max(80, state.conversations.length || 0),
-        soundForNew: true,
-      }),
-    );
+    listRefresh = loadConversations({
+      append: false,
+      preserveScroll: true,
+      limit: Math.max(80, state.conversations.length || 0),
+      soundForNew: true,
+    });
+    refreshes.push(listRefresh);
   }
   if (bootstrapChanged) {
     refreshes.push(
@@ -7458,6 +8782,17 @@ async function performChangePoll({ force = false, passive = true } = {}) {
     );
   }
   await Promise.all(refreshes);
+  // Only consume a change token after its dependent reload succeeds. Failed
+  // or superseded thread work retains the old conversation token so the next
+  // poll retries instead of waiting for another database update.
+  const conversationReconciled = !conversationRefresh || (await conversationRefresh) === true;
+  const listReconciled = !listRefresh || (await listRefresh) === true;
+  state.refreshTokens = {
+    ...nextTokens,
+    ...(listReconciled ? {} : { list: previous.list }),
+    ...(conversationReconciled ? {} : { conversation: previous.conversation }),
+  };
+  state.refreshConversationId = conversationReconciled ? conversationId : previousConversationId;
 }
 
 function pollForChanges(options = {}) {
@@ -7482,7 +8817,14 @@ function pollForChanges(options = {}) {
 }
 
 async function refreshCurrentConversationStatus({ knownChanged = false, force = false, passive = false } = {}) {
-  if (state.pendingConversationId || !state.currentConversationId || (state.statusPollInFlight && !force)) return;
+  if (
+    state.pendingConversationId ||
+    state.openConversationController ||
+    !state.currentConversationId ||
+    (state.statusPollInFlight && !force && !knownChanged)
+  ) {
+    return false;
+  }
   state.statusPollInFlight += 1;
   const requestSeq = ++state.threadRefreshSeq;
   const conversationId = state.currentConversationId;
@@ -7491,10 +8833,23 @@ async function refreshCurrentConversationStatus({ knownChanged = false, force = 
   const mediaWasPlaying = messageMediaIsPlaying();
   const limit = Math.min(250, Math.max(80, state.messages.length || 0));
   let messageScrollMode = shouldStickToBottom ? "bottom" : "preserve";
+  let observedConversationToken;
+  let shouldCommitConversationToken = false;
+  const commitObservedConversationToken = () => {
+    if (!shouldCommitConversationToken) return;
+    // Preserve list/bootstrap tokens because this path only reconciles the
+    // currently open thread.
+    state.refreshTokens = {
+      ...(state.refreshTokens || {}),
+      conversation: observedConversationToken,
+    };
+    state.refreshConversationId = conversationId;
+    shouldCommitConversationToken = false;
+  };
   try {
     if (!knownChanged && !force) {
       const refreshPayload = await api(`/api/refresh${refreshQuery()}`);
-      if (requestSeq !== state.threadRefreshSeq || state.currentConversationId !== conversationId) return;
+      if (requestSeq !== state.threadRefreshSeq || state.currentConversationId !== conversationId) return false;
       const previous = state.refreshTokens || {};
       const previousConversationId = state.refreshConversationId;
       const next = refreshPayload.tokens || {};
@@ -7503,26 +8858,27 @@ async function refreshCurrentConversationStatus({ knownChanged = false, force = 
         Number(previousConversationId) === Number(conversationId) &&
         previous.conversation === next.conversation
       ) {
-        return;
+        return true;
       }
       // A thread-only status check must not consume list/bootstrap changes that
       // it does not reload. The main change poll will observe those tokens and
       // refresh the conversation rail on its next pass.
-      state.refreshTokens = { ...previous, conversation: next.conversation };
-      state.refreshConversationId = conversationId;
       if (!Object.keys(previous).length && !next.conversation) {
-        return;
+        return true;
       }
+      observedConversationToken = next.conversation;
+      shouldCommitConversationToken = true;
     }
     const freshPayload = await api(`/api/conversations/${conversationId}/messages?limit=${limit}`);
-    if (requestSeq !== state.threadRefreshSeq || state.currentConversationId !== conversationId) return;
+    if (requestSeq !== state.threadRefreshSeq || state.currentConversationId !== conversationId) return false;
     const payload = mergeRefreshedThreadPayload(state.messages, freshPayload);
     const conversationChanged = !conversationPayloadMatchesState(payload);
     const messagesChanged = !messagePayloadMatchesState(payload);
     const participantMetadataChanged =
       participantMetadataSignature(payload.conversation) !== participantMetadataSignature(state.currentConversation);
     if (!conversationChanged && !messagesChanged) {
-      return;
+      commitObservedConversationToken();
+      return true;
     }
     mergeConversationIntoLoadedState(payload.conversation);
     if (messagesChanged) {
@@ -7554,6 +8910,8 @@ async function refreshCurrentConversationStatus({ knownChanged = false, force = 
       renderConversations();
     }
     cacheCurrentThread();
+    commitObservedConversationToken();
+    return true;
   } finally {
     state.statusPollInFlight = Math.max(0, state.statusPollInFlight - 1);
     if (!state.statusPollInFlight) scheduleStatusPoll();
@@ -7578,6 +8936,7 @@ function isModalOpen(modal) {
 
 function isAnyModalOpen() {
   return (
+    isSetupWizardOpen() ||
     isModalOpen(els.settingsModal) ||
     isModalOpen(els.statsModal) ||
     isModalOpen(els.contactNameModal) ||
@@ -7864,8 +9223,8 @@ function bindColumnResizers() {
 }
 
 async function loadConversations({ append = false, preserveScroll = false, limit = 80, soundForNew = false } = {}) {
-  if (append && state.isLoadingConversations) return;
-  if (append && !state.hasMoreConversations) return;
+  if (append && state.isLoadingConversations) return false;
+  if (append && !state.hasMoreConversations) return false;
   const requestSeq = ++state.conversationRequestSeq;
   state.isLoadingConversations = true;
   const previousScrollTop = els.conversationList.scrollTop;
@@ -7889,8 +9248,8 @@ async function loadConversations({ append = false, preserveScroll = false, limit
   const searchQueryIsCurrent = () => append || rawSearchQuery === (els.conversationSearch.value || "").trim();
   try {
     const payload = await api(`/api/conversations?limit=${pageLimit}&hidden=${hidden}&unread=${unread}&search=${query}${cursor}`);
-    if (requestSeq !== state.conversationRequestSeq) return;
-    if (!searchQueryIsCurrent()) return;
+    if (requestSeq !== state.conversationRequestSeq) return false;
+    if (!searchQueryIsCurrent()) return false;
     if (append) {
       const existing = new Set(state.conversations.map((conversation) => conversation.id));
       state.conversations = [
@@ -7903,6 +9262,7 @@ async function loadConversations({ append = false, preserveScroll = false, limit
       trackInboundSoundKey(latestInboundSoundKeyFromConversations(state.conversations), { play: soundForNew });
     }
     state.hasMoreConversations = payload.has_more;
+    return true;
   } finally {
     if (requestSeq === state.conversationRequestSeq) {
       state.isLoadingConversations = false;
@@ -8026,6 +9386,7 @@ function beginDesktopThreadSwitch(conversationId, targetMessageId = "", { receiv
   reconcileReadConversationInUnreadList(state.pendingConversationId);
   state.pendingConversationId = Number(conversationId);
   state.pendingConversationTargetMessageId = String(targetMessageId || "");
+  closeInlineContactNameEditor();
   els.threadPane.classList.add("thread-switching");
   els.threadPane.setAttribute("aria-busy", "true");
   if (activeElement && els.threadPane.contains(activeElement) && typeof activeElement.blur === "function") {
@@ -8228,14 +9589,13 @@ async function openConversation(id, options = {}) {
     if (state.openConversationController === controller) state.openConversationController = null;
     if (stageDesktopSwitch) {
       finishDesktopThreadSwitch(conversationId);
-      scheduleStatusPoll();
     } else if (cached) {
       state.threadRevalidationFailedIds.add(conversationId);
       cacheCurrentThread();
-      scheduleStatusPoll();
     } else {
       renderThreadLoadError(error.message);
     }
+    scheduleStatusPoll();
     throw error;
   }
   if (requestSeq !== state.openConversationSeq) return;
@@ -8271,7 +9631,13 @@ async function openConversation(id, options = {}) {
   }
   trackInboundSoundKey(latestInboundSoundKeyFromMessages(state.messages));
   selectFromNumber(preferredReplyIdentity(state.currentConversation, state.messages));
-  restoreComposerDraftForRecipients();
+  // A non-staged switch already restored this conversation's draft before the
+  // request began. Restoring it again now could overwrite text entered while
+  // the request was in flight. Staged desktop switches keep the old thread
+  // inert until this point, so they still need their one draft restoration.
+  if (stageDesktopSwitch) {
+    restoreComposerDraftForRecipients();
+  }
   renderConversations();
   restoreConversationSwitchFocus(conversationId);
   scrollActiveConversationIntoView();
@@ -8295,6 +9661,7 @@ async function openConversation(id, options = {}) {
       } catch (error) {
         if (error?.name === "AbortError" || requestSeq !== state.openConversationSeq) return;
         if (state.openConversationController === controller) state.openConversationController = null;
+        scheduleStatusPoll();
         throw error;
       }
       if (requestSeq !== state.openConversationSeq) return;
@@ -8491,24 +9858,27 @@ async function toggleCurrentConversationRead() {
 async function loadOlderMessages({ render = true, scrollMode = "preserve", schedulePoll = true, signal } = {}) {
   if (state.pendingConversationId) return 0;
   if (schedulePoll) clearStatusPoll();
-  if (!state.currentConversationId || !state.messages.length || !state.hasMoreMessages) return 0;
-  const conversationId = Number(state.currentConversationId);
-  const oldest = state.messages[0];
-  const before = encodeURIComponent(oldest.occurred_at);
-  const payload = await api(
-    `/api/conversations/${conversationId}/messages?limit=80&before=${before}&before_id=${oldest.id}`,
-    { signal },
-  );
-  if (conversationId !== Number(state.currentConversationId)) return 0;
-  state.messages = [...payload.messages, ...state.messages];
-  state.hasMoreMessages = payload.has_more;
-  state.olderCount = payload.older_count;
-  if (render) {
-    renderMessages(state.messages, scrollMode);
+  try {
+    if (!state.currentConversationId || !state.messages.length || !state.hasMoreMessages) return 0;
+    const conversationId = Number(state.currentConversationId);
+    const oldest = state.messages[0];
+    const before = encodeURIComponent(oldest.occurred_at);
+    const payload = await api(
+      `/api/conversations/${conversationId}/messages?limit=80&before=${before}&before_id=${oldest.id}`,
+      { signal },
+    );
+    if (conversationId !== Number(state.currentConversationId)) return 0;
+    state.messages = [...payload.messages, ...state.messages];
+    state.hasMoreMessages = payload.has_more;
+    state.olderCount = payload.older_count;
+    if (render) {
+      renderMessages(state.messages, scrollMode);
+    }
+    cacheCurrentThread();
+    return payload.messages.length;
+  } finally {
+    if (schedulePoll) scheduleStatusPoll();
   }
-  cacheCurrentThread();
-  if (schedulePoll) scheduleStatusPoll();
-  return payload.messages.length;
 }
 
 function startNewConversation(options = {}) {
@@ -8524,7 +9894,6 @@ function startNewConversation(options = {}) {
   state.pendingConversationShouldReceiveFocus = false;
   invalidateMessageLayoutCorrections();
   clearNewMessagesAffordance();
-  setMobileThreadOpen(true);
   if (updateHistory) {
     pushMobileThreadState({ draft: true });
   }
@@ -8534,6 +9903,7 @@ function startNewConversation(options = {}) {
   state.messages = [];
   state.hasMoreMessages = false;
   state.olderCount = 0;
+  setMobileThreadOpen(true);
   state.recipientDraft = [];
   state.recipientDraftLabels = {};
   state.uploadedMedia = [];
@@ -8548,7 +9918,7 @@ function startNewConversation(options = {}) {
   renderConversations();
   renderThreadHeader();
   renderMessages([]);
-  els.recipientInput.focus();
+  if (options.focusRecipient !== false) els.recipientInput.focus();
 }
 
 async function matchExistingGroupDraft() {
@@ -8917,6 +10287,86 @@ function markOptimisticMessageFailed(optimisticId, detail, conversationId, { act
     if (active) renderThreadHeader();
   }
   renderConversations();
+}
+
+function retryDraftFromMessage(message) {
+  const attachments = Array.isArray(message?.attachments) ? message.attachments : [];
+  const mediaUrls = attachments.map((attachment) => String(attachment?.remote_url || "").trim()).filter(Boolean);
+  if (mediaUrls.length !== attachments.length) {
+    throw new Error(t("message.retry_media_unavailable"));
+  }
+  const toNumbers = Array.isArray(message?.to_numbers)
+    ? message.to_numbers.map((number) => String(number || "").trim()).filter(Boolean)
+    : [];
+  const draft = {
+    conversation_id: Number(message?.conversation_id || state.currentConversationId) || null,
+    from_number: String(message?.from_number || "").trim(),
+    to_numbers: toNumbers,
+    text: String(message?.text || ""),
+    media_urls: mediaUrls,
+  };
+  if (!draft.to_numbers.length) throw new Error(t("recipient.add_one"));
+  if (!draft.text && !draft.media_urls.length) throw new Error(t("composer.requires_content"));
+  return draft;
+}
+
+async function retryFailedMessage(messageId, button) {
+  const message = messageById(messageId);
+  if (!messageCanBeRetried(message)) return;
+  const retryKey = String(message.id);
+  if (state.retryingMessageIds.has(retryKey)) return;
+  let draft;
+  try {
+    draft = retryDraftFromMessage(message);
+  } catch (error) {
+    toast(error.message);
+    return;
+  }
+  state.retryingMessageIds.add(retryKey);
+  if (button) {
+    button.disabled = true;
+    button.setAttribute("aria-busy", "true");
+    button.textContent = t("message.retrying");
+  }
+  let sendSucceeded = false;
+  try {
+    const payload = await api("/api/messages", {
+      method: "POST",
+      body: JSON.stringify(draft),
+    });
+    sendSucceeded = true;
+    const sentConversationId = Number(payload.conversation?.id || draft.conversation_id || 0);
+    if (message.source === "optimistic") {
+      confirmOptimisticMessage(message.id, sentConversationId || draft.conversation_id, payload, {
+        active: Number(state.currentConversationId) === Number(draft.conversation_id),
+      });
+    }
+    playMessageSound("send");
+    if (payload.conversation) mergeConversationIntoLoadedState(payload.conversation);
+    if (sentConversationId) markLoadedConversationRead(sentConversationId);
+    syncUnreadConversationCount(payload.unread_count);
+    if (sentConversationId === Number(state.currentConversationId)) renderThreadHeader();
+    renderConversations();
+    await Promise.all([
+      loadConversations({ preserveScroll: true }),
+      sentConversationId === Number(state.currentConversationId)
+        ? refreshCurrentConversationStatus({ knownChanged: true, force: true })
+        : Promise.resolve(),
+    ]);
+    if (!state.currentConversationId && sentConversationId) await openConversation(sentConversationId);
+    toast(t("message.retried"));
+  } catch (error) {
+    if (sendSucceeded) scheduleStatusPoll();
+    toast(error.message);
+  } finally {
+    state.retryingMessageIds.delete(retryKey);
+    const activeButton = messageRowById(retryKey)?.querySelector("[data-retry-message-id]");
+    if (activeButton) {
+      activeButton.disabled = false;
+      activeButton.removeAttribute("aria-busy");
+      activeButton.textContent = t("message.retry");
+    }
+  }
 }
 
 async function sendCurrentMessage() {
@@ -9474,6 +10924,23 @@ function bindEvents() {
   els.settingsModal.addEventListener("click", (event) => {
     if (event.target === els.settingsModal) closeSettings();
   });
+  els.settingsSetupButton?.addEventListener("click", () => {
+    closeSettings();
+    openSetupWizard({ automatic: false, restoreFocus: els.settingsButton }).catch((error) => toast(error.message));
+  });
+  els.setupWizardClose?.addEventListener("click", () => {
+    requestSetupWizardClose().catch((error) => toast(error.message));
+  });
+  els.setupWizardSkip?.addEventListener("click", () => {
+    dismissSetupWizard().catch((error) => toast(error.message));
+  });
+  els.setupWizardBack?.addEventListener("click", retreatSetupWizard);
+  els.setupWizardNext?.addEventListener("click", () => {
+    advanceSetupWizard().catch((error) => showSetupWizardError(error.message));
+  });
+  els.setupWizardContent?.addEventListener("input", handleSetupWizardContentInput);
+  els.setupWizardContent?.addEventListener("change", handleSetupWizardContentChange);
+  els.setupWizardContent?.addEventListener("click", handleSetupWizardContentClick);
   els.settingsNav.addEventListener("click", (event) => {
     const button = event.target.closest("[data-settings-anchor]");
     if (!button) return;
@@ -9891,6 +11358,12 @@ function bindEvents() {
       sendScheduledMessageNow(sendScheduledButton.dataset.sendScheduledId, sendScheduledButton).catch((error) => toast(error.message));
       return;
     }
+    const retryMessageButton = event.target.closest("[data-retry-message-id]");
+    if (retryMessageButton) {
+      event.preventDefault();
+      retryFailedMessage(retryMessageButton.dataset.retryMessageId, retryMessageButton).catch((error) => toast(error.message));
+      return;
+    }
     const imageLink = event.target.closest("[data-lightbox-src]");
     if (imageLink) {
       event.preventDefault();
@@ -10060,15 +11533,18 @@ async function init() {
   setDetailsCollapsed(savedDetailsState === null ? Boolean(detailsDefault) : savedDetailsState === "1");
   renderBootstrap();
   renderConversations();
-  if (initialConversationId) {
-    await openConversation(initialConversationId, { updateHistory: false });
-    clearInitialConversationUrl(initialConversationId);
-  } else if (isDesktopLayout() && state.conversations[0]) {
-    await openConversation(state.conversations[0].id);
-  } else if (!state.conversations[0]) {
-    startNewConversation();
-  } else {
-    setMobileThreadOpen(false);
+  const setupOpened = await maybeAutoOpenSetupWizard();
+  if (!setupOpened) {
+    if (initialConversationId) {
+      await openConversation(initialConversationId, { updateHistory: false });
+      clearInitialConversationUrl(initialConversationId);
+    } else if (isDesktopLayout() && state.conversations[0]) {
+      await openConversation(state.conversations[0].id);
+    } else if (!state.conversations[0]) {
+      startNewConversation();
+    } else {
+      setMobileThreadOpen(false);
+    }
   }
   pollForChanges().catch((error) => toast(error.message));
   searchContacts();

@@ -38,6 +38,32 @@ class GroupParticipantUiTests(unittest.TestCase):
         )
         self.assertIn("groupMemberContactEditingPhone", self.script)
 
+    def test_member_list_appends_owned_numbers_as_fixed_final_rows(self) -> None:
+        member_helpers = self.script.split("function groupMemberSelfParticipants", 1)[1].split(
+            "function groupMemberSourceConversation",
+            1,
+        )[0]
+        render_members = member_helpers.split("function renderGroupMembersModal()", 1)[1]
+        open_members = self.script.split("function openGroupMembersModal()", 1)[1].split(
+            "async function createGroupMembershipBranch()",
+            1,
+        )[0]
+
+        self.assertIn('(participant) => participant.role === "self"', member_helpers)
+        self.assertIn("const selfParticipants = groupMemberSelfParticipants();", render_members)
+        self.assertIn("const listedParticipants = [...participants, ...selfParticipants];", render_members)
+        self.assertIn('t("group.members_count", { count: listedParticipants.length })', render_members)
+        self.assertIn('const isSelf = participant.role === "self";', render_members)
+        self.assertIn('data-group-member-role="${isSelf ? "self" : "participant"}"', render_members)
+        self.assertIn('t("group.cannot_remove_self")', render_members)
+        self.assertIn('const removeAttributes = isSelf', render_members)
+        remove_attributes = render_members.split("const removeAttributes = isSelf", 1)[1].split("return `", 1)[0]
+        self.assertLess(remove_attributes.index("? `disabled"), remove_attributes.index(": `data-remove-group-member="))
+        self.assertIn('isSelf ? "" : `data-group-member-color=', render_members)
+        self.assertIn('(participant) => participant.role === "participant"', open_members)
+        self.assertIn("state.groupMemberDraft = participants.map", open_members)
+        self.assertIn(".group-member-self-contact", self.styles)
+
     def test_inbound_group_messages_use_the_sender_color(self) -> None:
         self.assertIn('message.sender_color', self.script)
         self.assertIn('--message-participant:', self.script)
@@ -129,6 +155,45 @@ class GroupParticipantUiTests(unittest.TestCase):
 
         self.assertIn("els.contactNameModalInput.focus()", open_contact)
         self.assertIn("els.contactNameModalInput.select()", open_contact)
+
+    def test_contact_name_editor_closes_when_its_conversation_changes(self) -> None:
+        close_contact = self.script.split("function closeContactNameModal", 1)[1].split(
+            "function openContactNameModal",
+            1,
+        )[0]
+        open_contact = self.script.split("function openContactNameModal", 1)[1].split(
+            "function valueIsTruthy",
+            1,
+        )[0]
+        inline_editor = self.script.split("function setContactNameEditor", 1)[1].split(
+            "function openContactRename",
+            1,
+        )[0]
+        thread_header = self.script.split("function renderThreadHeader()", 1)[1].split(
+            "function mediaUrl",
+            1,
+        )[0]
+        staged_switch = self.script.split("function beginDesktopThreadSwitch", 1)[1].split(
+            "function cancelPendingConversationOpen",
+            1,
+        )[0]
+
+        self.assertIn("contactNameEditingConversationId: null", self.script)
+        self.assertIn("state.contactNameEditingConversationId = null;", close_contact)
+        self.assertIn(
+            "state.contactNameEditingConversationId = Number(state.currentConversation?.id) || null;",
+            open_contact,
+        )
+        self.assertIn(
+            "state.contactNameEditingConversationId = Number(state.currentConversation?.id) || null;",
+            inline_editor,
+        )
+        self.assertIn(
+            "state.contactNameEditingConversationId !== Number(conversation.id)",
+            thread_header,
+        )
+        self.assertIn("setContactNameEditor(false);", thread_header)
+        self.assertIn("closeInlineContactNameEditor();", staged_switch)
 
 
 if __name__ == "__main__":

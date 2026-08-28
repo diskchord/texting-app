@@ -13,6 +13,7 @@ from .timeutil import now_est
 DEALT_WITH_CUTOFF_EST = "2026-06-11T00:00:00-04:00"
 DEALT_WITH_CUTOFF_KEY = "dealt_with_cutoff_2026_06_11"
 LIMITED_USER_SCOPES_KEY = "limited_user_scopes_v1"
+SETUP_WIZARD_METADATA_KEY = "setup_wizard_v1"
 
 SCHEMA = """
 PRAGMA journal_mode=WAL;
@@ -335,9 +336,29 @@ def connect(path: Path | None = None) -> sqlite3.Connection:
 
 
 def init_db(conn: sqlite3.Connection) -> None:
+    existing_schema = conn.execute(
+        """
+        SELECT 1
+        FROM sqlite_master
+        WHERE type = 'table'
+          AND name NOT LIKE 'sqlite_%'
+        LIMIT 1
+        """
+    ).fetchone()
     conn.executescript(SCHEMA)
     migrate_schema(conn)
     seed_identities(conn)
+    conn.execute(
+        """
+        INSERT OR IGNORE INTO app_metadata(key, value, updated_at)
+        VALUES (?, ?, ?)
+        """,
+        (
+            SETUP_WIZARD_METADATA_KEY,
+            "completed" if existing_schema else "pending",
+            now_est(),
+        ),
+    )
     conn.commit()
 
 

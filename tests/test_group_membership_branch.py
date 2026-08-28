@@ -252,6 +252,27 @@ class GroupMembershipBranchTests(unittest.TestCase):
         self.assertIn("branched_from_conversation_id: source.id", script)
         self.assertIn("function renderBranchReference(conversation)", script)
 
+    def test_displayed_self_member_stays_out_of_branch_recipients(self) -> None:
+        script = (ROOT / "static" / "app.js").read_text()
+        member_phones = script.split("function groupMemberPhones", 1)[1].split(
+            "function groupMembershipChanged",
+            1,
+        )[0]
+        open_members = script.split("function openGroupMembersModal()", 1)[1].split(
+            "async function createGroupMembershipBranch()",
+            1,
+        )[0]
+        create_branch = script.split("async function createGroupMembershipBranch()", 1)[1].split(
+            "function updateParticipantRowVisibility",
+            1,
+        )[0]
+
+        self.assertIn("members = state.groupMemberDraft", member_phones)
+        self.assertIn('(participant) => participant.role === "participant"', open_members)
+        self.assertIn("state.groupMemberDraft = participants.map", open_members)
+        self.assertIn("const recipients = groupMemberPhones();", create_branch)
+        self.assertNotIn("selfParticipant", create_branch)
+
 
 if __name__ == "__main__":
     unittest.main()

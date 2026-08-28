@@ -56,6 +56,11 @@ from .settings import (
     invalidate_settings_cache,
     update_values,
 )
+from .setup_wizard import (
+    set_setup_wizard_status,
+    setup_wizard_state,
+    test_setup_provider,
+)
 from .telnyx import TelnyxError
 from .telnyx import handle_webhook as handle_telnyx_webhook
 from .telnyx import send_fax as send_telnyx_fax
@@ -156,6 +161,8 @@ LIMITED_USER_ADMIN_POST_PATHS = {
     "/api/contacts/sync",
     "/api/identities",
     "/api/settings",
+    "/api/setup/provider-test",
+    "/api/setup/status",
     "/api/users",
 }
 THEME_FAMILIES = {"switchboard", "console", "midnight", "papyrus", "unicorn"}
@@ -2474,6 +2481,10 @@ def _bootstrap(conn, principal: dict | None = None) -> dict:
             if assigned_phone
             else {}
         ),
+        "setup_wizard": setup_wizard_state(
+            conn,
+            is_admin=(principal or {}).get("role") != "limited",
+        ),
     }
 
 
@@ -4138,41 +4149,57 @@ def send_scheduled_message_now(
     assigned_phone: str | None = None,
     limited_user_id: int | None = None,
 ) -> dict:
-    conn = connect()
-    init_db(conn)
-    row = conn.execute("SELECT * FROM scheduled_messages WHERE id = ?", (scheduled_id,)).fetchone()
-    if not row:
-        raise ValueError("Scheduled message not found.")
-    if assigned_phone and row["from_number"] != assigned_phone:
-        raise LookupError("Scheduled message not found.")
-    status = str(row["status"] or "")
-    if status != "queued":
-        raise ValueError("Only queued scheduled messages can be sent now.")
-    conversation_id = int(row["conversation_id"]) if row["conversation_id"] else None
-    _send_scheduled_row(conn, row, limited_user_id)
-    updated = conn.execute("SELECT * FROM scheduled_messages WHERE id = ?", (scheduled_id,)).fetchone()
-    return {
-        "conversation_id": conversation_id,
-        "scheduled_message": _scheduled_message_dict(updated),
-        "sent": str(updated["status"] or "") == "sent",
-    }
+    with closing(connect()) as conn:
+        init_db(conn)
+        row = conn.execute("SELECT * FROM scheduled_messages WHERE id = ?", (scheduled_id,)).fetchone()
+        if not row:
+            raise ValueError("Scheduled message not found.")
+        if assigned_phone and row["from_number"] != assigned_phone:
+            raise LookupError("Scheduled message not found.")
+        status = str(row["status"] or "")
+        if status not in {"queued", "failed"}:
+            raise ValueError("Only queued or failed scheduled messages can be sent now.")
+        conversation_id = int(row["conversation_id"]) if row["conversation_id"] else None
+        if not _send_scheduled_row(conn, row, limited_user_id, allow_failed=True):
+            raise ValueError("Scheduled message is already being sent.")
+        updated = conn.execute("SELECT * FROM scheduled_messages WHERE id = ?", (scheduled_id,)).fetchone()
+        return {
+            "conversation_id": conversation_id,
+            "scheduled_message": _scheduled_message_dict(updated),
+            "sent": str(updated["status"] or "") == "sent",
+        }
 
 
-def _send_scheduled_row(conn, row, acting_limited_user_id: int | None = None) -> None:
+def _send_scheduled_row(
+    conn,
+    row,
+    acting_limited_user_id: int | None = None,
+    *,
+    allow_failed: bool = False,
+) -> bool:
     scheduled = _scheduled_message_dict(row)
     scheduled_id = int(scheduled["id"])
+    observed_status = str(scheduled.get("status") or "")
+    eligible_statuses = {"queued", "failed"} if allow_failed else {"queued"}
+    if observed_status not in eligible_statuses:
+        return False
     timestamp = now_est()
     updated = conn.execute(
         """
         UPDATE scheduled_messages
-        SET status = 'sending', updated_at = ?
-        WHERE id = ? AND status = 'queued'
+        SET status = 'sending',
+            provider = '',
+            message_id = NULL,
+            failure = '',
+            sent_at = NULL,
+            updated_at = ?
+        WHERE id = ? AND status = ?
         """,
-        (timestamp, scheduled_id),
+        (timestamp, scheduled_id, observed_status),
     ).rowcount
     conn.commit()
     if not updated:
-        return
+        return False
     try:
         result = send_provider_message(
             from_number=scheduled.get("from_number"),
@@ -4180,28 +4207,6 @@ def _send_scheduled_row(conn, row, acting_limited_user_id: int | None = None) ->
             text=scheduled.get("text") or "",
             media_urls=scheduled["media_urls"],
             conversation_id=int(scheduled["conversation_id"]) if scheduled.get("conversation_id") else None,
-        )
-        message_id = int(result["message_id"]) if result.get("message_id") else None
-        if message_id:
-            _mark_uploaded_attachments_local(message_id, scheduled["media_urls"])
-            owner_user_id = int(scheduled.get("limited_user_id") or acting_limited_user_id or 0) or None
-            _mark_reply_message_read(
-                message_id,
-                str(scheduled.get("from_number") or "") if owner_user_id else None,
-                owner_user_id,
-            )
-        conn.execute(
-            """
-            UPDATE scheduled_messages
-            SET status = 'sent',
-                provider = ?,
-                message_id = ?,
-                failure = '',
-                sent_at = ?,
-                updated_at = ?
-            WHERE id = ?
-            """,
-            (str(result.get("provider") or ""), message_id, now_est(), now_est(), scheduled_id),
         )
     except Exception as exc:
         conn.execute(
@@ -4215,7 +4220,35 @@ def _send_scheduled_row(conn, row, acting_limited_user_id: int | None = None) ->
             (str(exc)[:500], now_est(), scheduled_id),
         )
         print(f"Scheduled message {scheduled_id} failed: {exc}", flush=True)
+        conn.commit()
+        return True
+    message_id = int(result["message_id"]) if result.get("message_id") else None
+    conn.execute(
+        """
+        UPDATE scheduled_messages
+        SET status = 'sent',
+            provider = ?,
+            message_id = ?,
+            failure = '',
+            sent_at = ?,
+            updated_at = ?
+        WHERE id = ?
+        """,
+        (str(result.get("provider") or ""), message_id, now_est(), now_est(), scheduled_id),
+    )
     conn.commit()
+    if message_id:
+        try:
+            _mark_uploaded_attachments_local(message_id, scheduled["media_urls"])
+            owner_user_id = int(scheduled.get("limited_user_id") or acting_limited_user_id or 0) or None
+            _mark_reply_message_read(
+                message_id,
+                str(scheduled.get("from_number") or "") if owner_user_id else None,
+                owner_user_id,
+            )
+        except Exception as exc:
+            print(f"Scheduled message {scheduled_id} post-send bookkeeping failed: {exc}", flush=True)
+    return True
 
 
 def process_due_scheduled_messages(limit: int = 10) -> int:
@@ -5571,6 +5604,10 @@ class TextingHandler(BaseHTTPRequestHandler):
                 self._send_json(create_identity(self._read_json()), HTTPStatus.CREATED)
             elif path == "/api/settings":
                 self._send_json(update_values(self._read_json()))
+            elif path == "/api/setup/status":
+                self._send_json(set_setup_wizard_status(self._read_json()))
+            elif path == "/api/setup/provider-test":
+                self._send_json(test_setup_provider(self._read_json()))
             elif path == "/api/uploads":
                 diagnostics = upload_diagnostics(self._request_url())
                 self.log_upload(

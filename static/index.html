@@ -32,7 +32,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/static/styles.css?v=group-participant-history-1" />
+    <link rel="stylesheet" href="/static/styles.css?v=setup-wizard-group-self-name-editor-message-retry-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -365,6 +365,7 @@
           </div>
         </div>
         <footer class="settings-footer">
+          <button class="small-button" id="settingsSetupButton" type="button" hidden data-i18n="setup.launch">Setup guide</button>
           <button class="small-button settings-stats-button" id="statsButton" type="button" data-i18n="stats.title">Stats</button>
           <button class="small-button" id="databaseDownloadButton" type="button" data-i18n="settings.download_database">Download DB</button>
           <button class="small-button" id="logoutButton" type="button" data-i18n="settings.sign_out">Sign out</button>
@@ -372,6 +373,38 @@
           <button class="small-button done-button" type="submit" data-i18n="common.save">Save</button>
         </footer>
       </form>
+    </div>
+    <div
+      class="setup-wizard-modal hidden"
+      id="setupWizardModal"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="setupWizardTitle"
+      aria-describedby="setupWizardDescription"
+    >
+      <section class="setup-wizard-card" id="setupWizardCard">
+        <header class="setup-wizard-header">
+          <div>
+            <p class="setup-wizard-eyebrow" id="setupWizardStepLabel"></p>
+            <h2 id="setupWizardTitle" data-i18n="setup.title">Set up Switchboard</h2>
+            <p id="setupWizardDescription" data-i18n="setup.description">Connect a provider, add a sender number, and choose optional apps.</p>
+          </div>
+          <button class="icon-button" id="setupWizardClose" type="button" aria-label="Close setup guide" data-i18n-aria-label="setup.close">×</button>
+        </header>
+        <ol class="setup-wizard-progress" id="setupWizardProgress" aria-label="Setup progress" data-i18n-aria-label="setup.progress"></ol>
+        <div class="setup-wizard-body">
+          <h3 class="setup-wizard-heading" id="setupWizardHeading" tabindex="-1"></h3>
+          <p class="setup-wizard-lead" id="setupWizardLead"></p>
+          <div class="setup-wizard-error" id="setupWizardError" role="alert" aria-live="assertive"></div>
+          <div class="setup-wizard-content" id="setupWizardContent"></div>
+        </div>
+        <footer class="setup-wizard-footer">
+          <button class="small-button setup-wizard-skip" id="setupWizardSkip" type="button" data-i18n="setup.skip">Skip setup</button>
+          <span class="setup-wizard-footer-spacer"></span>
+          <button class="small-button" id="setupWizardBack" type="button" data-i18n="setup.back">Back</button>
+          <button class="small-button done-button" id="setupWizardNext" type="button" data-i18n="setup.next">Next</button>
+        </footer>
+      </section>
     </div>
     <div class="stats-modal hidden" id="statsModal" role="dialog" aria-modal="true" aria-label="Stats" tabindex="-1" data-i18n-aria-label="stats.title">
       <section class="stats-card">
@@ -398,6 +431,6 @@
       <button class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="Next image" data-i18n-aria-label="lightbox.next">›</button>
     </div>
     <div class="reaction-menu hidden" id="reactionMenu" role="menu" aria-label="Message reactions" data-i18n-aria-label="message.react"></div>
-    <script src="/static/app.js?v=group-participant-history-1" type="module"></script>
+    <script src="/static/app.js?v=setup-wizard-group-self-name-editor-message-retry-1" type="module"></script>
   </body>
 </html>

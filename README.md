@@ -23,7 +23,7 @@ Licensed under the Apache License 2.0. See [LICENSE](LICENSE).
 - Conversation inbox for direct and group threads with search across names, phone numbers, message text, and queued scheduled messages.
 - Inbox, unread, and hidden views with read/unread, hide/unhide, swipe-to-hide, and bulk read/unread/hide actions.
 - Outbound SMS/MMS through Telnyx or Twilio, with per-sender provider routing, delivery status updates, provider error details, and direct/group conversation matching.
-- Scheduled outbound messages with text and media, visible queue state in the conversation list and thread, cancellation before send, failed-send display, and automatic recovery of interrupted sends on server restart.
+- Scheduled outbound messages with text and media, visible queue state in the conversation list and thread, cancellation before send, failed-send display with manual retry, and automatic recovery of interrupted sends on server restart.
 - Inbound Telnyx SMS/MMS, Twilio SMS/MMS, and Telnyx fax storage, including retrying background media ingestion, lazy inline PDF fax viewing, and background conversion of cached 3GP videos when `ffmpeg` is installed.
 - Per-number sender identities with labels, colors, active state, vacation auto-replies, call forwarding, voicemail rules, and text or recorded voicemail greetings.
 - Incoming call handling for Twilio and Telnyx TeXML/TwiML-style voice webhooks, including optional forwarding to a phone number or SIP address before voicemail.
@@ -290,7 +290,7 @@ Important settings:
 - `REVAI_API_BASE`: Rev.ai API base URL; normally leave the default.
 - `TEXTING_UI_LANGUAGE`: `auto`, `en`, `es`, or `fr`.
 - `TEXTING_UI_THEME`: `switchboard`, `console`, `midnight`, `papyrus`, or `unicorn`.
-- `TEXTING_AUTO_REFRESH_SECONDS`: browser refresh check interval. Set to `0` to disable.
+- `TEXTING_AUTO_REFRESH_SECONDS`: general browser refresh interval. While the page is visible, an open conversation checks every 5 seconds; set this to `0` to disable independent polling when no conversation is open.
 - `TEXTING_SHOW_SUMMARY_STATS`: show or hide statistic bubbles above the conversation list.
 - `TEXTING_SHOW_COMPOSER_COUNTER`: show or hide the SMS segment counter in the composer.
 - `NTFY_ENDPOINT`: optional HTTPS ntfy topic URL for inbound message notifications.
@@ -429,7 +429,7 @@ Delivery status is updated from provider callbacks where available. Telnyx outbo
 
 The interface can run in English, Spanish, or French. Set `TEXTING_UI_LANGUAGE=auto` to follow the browser, or choose `en`, `es`, or `fr` in Settings. Choose the Switchboard, Console, Midnight Commander, Papyrus, or Unicorn theme family in Settings; the header light/dark button switches only the selected theme family between light and dark mode. In a Group MMS thread, open **Members** to add or remove people; applying the change opens a separate conversation for the new membership, leaves the original thread untouched, and adds a link from the new thread back to its source.
 
-The browser checks `/api/refresh` on the configured auto-refresh interval. That endpoint returns lightweight change tokens first; the app only reloads the conversation list or open thread when those tokens change. Use `TEXTING_AUTO_REFRESH_SECONDS=0`, or set Auto-refresh seconds to `0` in Settings, to disable browser polling.
+The browser checks `/api/refresh` on the configured auto-refresh interval. That endpoint returns lightweight change tokens first; the app only reloads the conversation list or open thread when those tokens change. While the page is visible and a conversation is open, the browser checks every 5 seconds so incoming messages appear while you compose a reply. It pauses polling in a hidden tab and refreshes immediately when you return. Active-conversation checks continue even when `TEXTING_AUTO_REFRESH_SECONDS=0`; that setting disables the independent poll used when no conversation is open.
 
 The summary statistic bubbles above the conversation list open the fuller statistics view. Hide them with `TEXTING_SHOW_SUMMARY_STATS=0`, or turn off Show summary stats in Settings > Behavior. The composer SMS segment counter can be hidden with `TEXTING_SHOW_COMPOSER_COUNTER=0` or Settings > Behavior.
 

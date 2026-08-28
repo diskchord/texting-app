@@ -174,22 +174,157 @@ class InboundRefreshTests(unittest.TestCase):
                 self.assertEqual(conversations[0]["last_text"], "Arrived during polling")
                 self.assertEqual(thread["messages"][-1]["text"], "Arrived during polling")
 
-    def test_visible_client_polls_within_five_seconds_and_reconciles_without_priming(self) -> None:
+    def test_visible_conversation_polls_within_five_seconds_while_composing(self) -> None:
         source = APP_JS_PATH.read_text()
 
         minimum = re.search(r"const MIN_AUTO_REFRESH_SECONDS = (\d+);", source)
         self.assertIsNotNone(minimum)
         self.assertLessEqual(int(minimum.group(1)), 5)
         self.assertIn("state.autoRefreshSeconds * 1000", source)
+        conversation_poll = source.split("function scheduleStatusPoll", 1)[1].split(
+            "function clearAutoRefresh",
+            1,
+        )[0]
+        self.assertIn("!conversationThreadIsVisible()", conversation_poll)
+        self.assertIn("state.openConversationController", conversation_poll)
+        self.assertIn("globalPollIsFrequentEnough", conversation_poll)
+        self.assertIn("MIN_AUTO_REFRESH_SECONDS * 1000", conversation_poll)
+        self.assertIn("pollForChanges({ passive: true })", conversation_poll)
+        self.assertNotIn("messageText", conversation_poll)
+        self.assertNotIn("activeElement", conversation_poll)
+        visible_thread = source.split("function conversationThreadIsVisible", 1)[1].split(
+            "function scheduleStatusPoll",
+            1,
+        )[0]
+        self.assertIn("isDesktopLayout()", visible_thread)
+        self.assertIn('document.body.classList.contains("mobile-thread-open")', visible_thread)
         self.assertNotIn("pollForChanges({ prime:", source)
         self.assertIn(
-            "const listChanged = force || !hasPrevious || previous.list !== state.refreshTokens.list;",
+            "const listChanged = force || !hasPrevious || previous.list !== nextTokens.list;",
             source,
         )
         self.assertIn("Number(previousConversationId) !== Number(conversationId)", source)
+
+    def test_refresh_tokens_are_committed_only_after_reconciliation_succeeds(self) -> None:
+        source = APP_JS_PATH.read_text()
+        change_poll = source.split("async function performChangePoll", 1)[1].split(
+            "function pollForChanges",
+            1,
+        )[0]
+        self.assertIn("const nextTokens = payload.tokens || {};", change_poll)
+        self.assertLess(
+            change_poll.index("await Promise.all(refreshes);"),
+            change_poll.index("state.refreshTokens = {"),
+        )
+        self.assertIn("(await conversationRefresh) === true", change_poll)
+        self.assertIn("(await listRefresh) === true", change_poll)
+        self.assertIn("listReconciled ? {} : { list: previous.list }", change_poll)
+        self.assertIn("conversationReconciled ? {} : { conversation: previous.conversation }", change_poll)
+        self.assertIn("conversationReconciled ? conversationId : previousConversationId", change_poll)
+
+        thread_poll = source.split("async function refreshCurrentConversationStatus", 1)[1].split(
+            "function canUsePullRefresh",
+            1,
+        )[0]
+        self.assertIn("state.statusPollInFlight && !force && !knownChanged", thread_poll)
+        self.assertIn("state.openConversationController", thread_poll)
+        self.assertGreaterEqual(thread_poll.count("return false;"), 3)
+        self.assertIn("const commitObservedConversationToken = () =>", thread_poll)
+        self.assertLess(
+            thread_poll.index("const freshPayload = await api"),
+            thread_poll.index("const payload = mergeRefreshedThreadPayload"),
+        )
+        self.assertLess(
+            thread_poll.index("cacheCurrentThread();"),
+            thread_poll.rindex("commitObservedConversationToken();"),
+        )
+
+    def test_superseded_conversation_list_refresh_does_not_consume_its_token(self) -> None:
+        source = APP_JS_PATH.read_text()
+        load_conversations = source.split("async function loadConversations", 1)[1].split(
+            "function cacheThreadPayload",
+            1,
+        )[0]
+
+        self.assertIn("if (requestSeq !== state.conversationRequestSeq) return false;", load_conversations)
+        self.assertIn("if (!searchQueryIsCurrent()) return false;", load_conversations)
+        self.assertIn("state.hasMoreConversations = payload.has_more;\n    return true;", load_conversations)
+
+    def test_loading_older_messages_always_restores_background_poll(self) -> None:
+        source = APP_JS_PATH.read_text()
+        load_older = source.split("async function loadOlderMessages", 1)[1].split(
+            "function startNewConversation",
+            1,
+        )[0]
+
+        self.assertIn("if (schedulePoll) clearStatusPoll();", load_older)
+        self.assertIn("try {", load_older)
+        self.assertIn("} finally {", load_older)
+        self.assertIn("if (schedulePoll) scheduleStatusPoll();", load_older)
+        self.assertLess(
+            load_older.index("if (schedulePoll) clearStatusPoll();"),
+            load_older.index("try {"),
+        )
+        self.assertLess(
+            load_older.index("} finally {"),
+            load_older.index("if (schedulePoll) scheduleStatusPoll();"),
+        )
+
+    def test_mobile_history_reopen_resumes_conversation_poll(self) -> None:
+        source = APP_JS_PATH.read_text()
+        navigation = source.split("function handleNavigationPop", 1)[1].split(
+            "window.textingCloseThreadForNativeBack",
+            1,
+        )[0]
+
+        self.assertIn("setMobileThreadOpen(true);", navigation)
+        self.assertIn("scheduleStatusPoll();", navigation)
+        self.assertIn("refreshForegroundData({ force: true, passive: true })", navigation)
+
+    def test_thread_open_failures_restore_polling_and_new_drafts_do_not_keep_old_timer(self) -> None:
+        source = APP_JS_PATH.read_text()
+        open_conversation = source.split("async function openConversation", 1)[1].split(
+            "async function openAdjacentConversation",
+            1,
+        )[0]
+        start_new = source.split("function startNewConversation", 1)[1].split(
+            "async function matchExistingGroupDraft",
+            1,
+        )[0]
+
+        self.assertGreaterEqual(open_conversation.count("scheduleStatusPoll();"), 3)
+        self.assertLess(
+            start_new.index("state.currentConversationId = null;"),
+            start_new.index("setMobileThreadOpen(true);"),
+        )
+
+    def test_live_composer_input_updates_the_draft_without_rerendering_the_list(self) -> None:
+        source = APP_JS_PATH.read_text()
+        input_handler = source.split("function handleComposerTextInput", 1)[1].split(
+            "function handleMessagesScroll",
+            1,
+        )[0]
+
+        self.assertIn("saveComposerDraftForCurrentRecipients();", input_handler)
+        self.assertNotIn("renderConversations", input_handler)
+
+    def test_thread_revalidation_does_not_restore_a_stale_draft_over_live_input(self) -> None:
+        source = APP_JS_PATH.read_text()
+        open_conversation = source.split("async function openConversation", 1)[1].split(
+            "async function openAdjacentConversation",
+            1,
+        )[0]
+        post_request = open_conversation.split("let payload;", 1)[1]
+
+        self.assertEqual(open_conversation.count("restoreComposerDraftForRecipients();"), 2)
         self.assertIn(
-            "state.refreshTokens = { ...previous, conversation: next.conversation };",
-            source,
+            "if (stageDesktopSwitch) {\n    restoreComposerDraftForRecipients();\n  }",
+            post_request,
+        )
+        self.assertNotIn(
+            "selectFromNumber(preferredReplyIdentity(state.currentConversation, state.messages));\n"
+            "  restoreComposerDraftForRecipients();",
+            post_request,
         )
 
     def test_manual_read_is_guarded_by_the_latest_rendered_inbound_message(self) -> None:
