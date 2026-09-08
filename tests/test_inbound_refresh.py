@@ -200,7 +200,7 @@ class InboundRefreshTests(unittest.TestCase):
         self.assertIn('document.body.classList.contains("mobile-thread-open")', visible_thread)
         self.assertNotIn("pollForChanges({ prime:", source)
         self.assertIn(
-            "const listChanged = force || !hasPrevious || previous.list !== nextTokens.list;",
+            "previous.list !== nextTokens.list",
             source,
         )
         self.assertIn("Number(previousConversationId) !== Number(conversationId)", source)

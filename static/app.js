@@ -7,6 +7,7 @@ const state = {
   pendingConversationSearch: false,
   loadingConversationSearchQuery: "",
   loadedConversationSearchQuery: "",
+  loadedConversationCategory: null,
   conversationRequestSeq: 0,
   openConversationSeq: 0,
   pendingConversationId: null,
@@ -6103,36 +6104,50 @@ function renderCategoryTabs() {
   });
 }
 
+function conversationListMatchesCurrentFilters() {
+  return (
+    state.loadedConversationCategory === state.conversationCategory &&
+    state.loadedConversationSearchQuery === (els.conversationSearch.value || "").trim()
+  );
+}
+
 function updateConversationSearchClear() {
   els.conversationSearchClear.hidden = !els.conversationSearch.value;
 }
 
 function scheduleConversationSearchLoad() {
   clearTimeout(state.searchTimer);
+  state.searchTimer = null;
+  // Invalidate old pages as soon as the input changes, including during the
+  // debounce window. Their rows and pagination cursor belong to old filters.
+  state.conversationRequestSeq += 1;
+  state.isLoadingConversations = false;
+  state.loadingConversationSearchQuery = "";
+  state.loadedConversationCategory = null;
+  state.conversations = [];
+  state.hasMoreConversations = true;
   updateConversationSearchClear();
   state.pendingConversationSearch = Boolean(els.conversationSearch.value.trim());
-  if (state.pendingConversationSearch) {
-    state.conversations = [];
-  }
   renderConversations();
-  state.searchTimer = setTimeout(() => {
+  const reload = () => {
+    state.searchTimer = null;
     loadConversations({ append: false }).catch((error) => toast(error.message));
-  }, 180);
+  };
+  if (state.pendingConversationSearch) {
+    state.searchTimer = setTimeout(reload, 180);
+  } else {
+    reload();
+  }
 }
 
 function clearConversationSearch({ focus = false } = {}) {
-  if (!els.conversationSearch.value) {
+  if (!els.conversationSearch.value && conversationListMatchesCurrentFilters()) {
     updateConversationSearchClear();
     if (focus) els.conversationSearch.focus();
     return false;
   }
-  clearTimeout(state.searchTimer);
   els.conversationSearch.value = "";
-  updateConversationSearchClear();
-  state.pendingConversationSearch = false;
-  state.loadingConversationSearchQuery = "";
-  state.loadedConversationSearchQuery = "";
-  loadConversations({ append: false }).catch((error) => toast(error.message));
+  scheduleConversationSearchLoad();
   if (focus) els.conversationSearch.focus();
   return true;
 }
@@ -8747,7 +8762,8 @@ async function performChangePoll({ force = false, passive = true } = {}) {
   const nextTokens = payload.tokens || {};
 
   const bootstrapChanged = force || !hasPrevious || previous.bootstrap !== nextTokens.bootstrap;
-  const listChanged = force || !hasPrevious || previous.list !== nextTokens.list;
+  const listChanged =
+    force || !hasPrevious || previous.list !== nextTokens.list || !conversationListMatchesCurrentFilters();
   const conversationChanged =
     Boolean(conversationId) &&
     state.currentConversationId === conversationId &&
@@ -8764,12 +8780,16 @@ async function performChangePoll({ force = false, passive = true } = {}) {
     refreshes.push(conversationRefresh);
   }
   if (listChanged) {
-    listRefresh = loadConversations({
-      append: false,
-      preserveScroll: true,
-      limit: Math.max(80, state.conversations.length || 0),
-      soundForNew: true,
-    });
+    // A failed filter change still needs a reload even with unchanged server
+    // tokens. Let an existing request finish instead of superseding it on polls.
+    listRefresh = state.isLoadingConversations || state.searchTimer
+      ? Promise.resolve(false)
+      : loadConversations({
+          append: false,
+          preserveScroll: true,
+          limit: Math.max(80, state.conversations.length || 0),
+          soundForNew: true,
+        });
     refreshes.push(listRefresh);
   }
   if (bootstrapChanged) {
@@ -9224,12 +9244,14 @@ function bindColumnResizers() {
 
 async function loadConversations({ append = false, preserveScroll = false, limit = 80, soundForNew = false } = {}) {
   if (append && state.isLoadingConversations) return false;
+  if (append && !conversationListMatchesCurrentFilters()) return false;
   if (append && !state.hasMoreConversations) return false;
   const requestSeq = ++state.conversationRequestSeq;
   state.isLoadingConversations = true;
   const previousScrollTop = els.conversationList.scrollTop;
   if (append) renderConversations();
   const rawSearchQuery = (els.conversationSearch.value || "").trim();
+  const category = state.conversationCategory;
   if (!append) {
     state.loadingConversationSearchQuery = rawSearchQuery;
     if (rawSearchQuery) {
@@ -9237,15 +9259,15 @@ async function loadConversations({ append = false, preserveScroll = false, limit
       renderConversations();
     } else {
       state.pendingConversationSearch = false;
-      state.loadedConversationSearchQuery = "";
     }
   }
   const query = encodeURIComponent(rawSearchQuery);
-  const hidden = state.conversationCategory === "hidden" ? "1" : "0";
-  const unread = state.conversationCategory === "unread" ? "1" : "0";
+  const hidden = category === "hidden" ? "1" : "0";
+  const unread = category === "unread" ? "1" : "0";
   const cursor = append ? conversationCursor() : "";
   const pageLimit = clamp(Math.round(Number(limit) || 80), 80, 200);
-  const searchQueryIsCurrent = () => append || rawSearchQuery === (els.conversationSearch.value || "").trim();
+  const searchQueryIsCurrent = () =>
+    category === state.conversationCategory && rawSearchQuery === (els.conversationSearch.value || "").trim();
   try {
     const payload = await api(`/api/conversations?limit=${pageLimit}&hidden=${hidden}&unread=${unread}&search=${query}${cursor}`);
     if (requestSeq !== state.conversationRequestSeq) return false;
@@ -9259,6 +9281,7 @@ async function loadConversations({ append = false, preserveScroll = false, limit
     } else {
       state.conversations = payload.conversations;
       state.loadedConversationSearchQuery = rawSearchQuery;
+      state.loadedConversationCategory = category;
       trackInboundSoundKey(latestInboundSoundKeyFromConversations(state.conversations), { play: soundForNew });
     }
     state.hasMoreConversations = payload.has_more;
@@ -9266,18 +9289,17 @@ async function loadConversations({ append = false, preserveScroll = false, limit
   } finally {
     if (requestSeq === state.conversationRequestSeq) {
       state.isLoadingConversations = false;
-      if (!searchQueryIsCurrent()) {
-        return;
+      if (searchQueryIsCurrent()) {
+        if (!append) {
+          state.pendingConversationSearch = false;
+          state.loadingConversationSearchQuery = "";
+        }
+        renderConversations();
+        if (!append) {
+          els.conversationList.scrollTop = preserveScroll ? previousScrollTop : 0;
+        }
+        syncNativePullRefreshEnabled();
       }
-      if (!append) {
-        state.pendingConversationSearch = false;
-        state.loadingConversationSearchQuery = "";
-      }
-      renderConversations();
-      if (!append) {
-        els.conversationList.scrollTop = preserveScroll ? previousScrollTop : 0;
-      }
-      syncNativePullRefreshEnabled();
     }
   }
 }
