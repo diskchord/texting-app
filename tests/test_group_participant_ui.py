@@ -120,6 +120,16 @@ class GroupParticipantUiTests(unittest.TestCase):
             2,
         )
 
+    def test_empty_participant_line_does_not_push_name_action_away_from_title(self) -> None:
+        empty_participant = re.search(
+            r"\.participant-row\s*>\s*\.participant-line:empty\s*\{([^}]*)\}",
+            self.styles,
+            re.DOTALL,
+        )
+
+        self.assertIsNotNone(empty_participant)
+        self.assertIn("display: none", empty_participant.group(1))
+
     def test_member_list_opens_without_focusing_the_add_input(self) -> None:
         open_members = self.script.split("function openGroupMembersModal()", 1)[1].split(
             "async function createGroupMembershipBranch()",

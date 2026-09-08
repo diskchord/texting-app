@@ -250,6 +250,10 @@ Leave `TEXTING_PUBLIC_UPLOAD_BASE_URL` blank for the self-packaged path. Switchb
 
 The upload route is public by design so providers can fetch the random-named files. Do not expose the SQLite database or `TEXTING_MEDIA_DIR`; `/media/...` remains private behind app authentication.
 
+The upload limit is a storage limit, not a carrier MMS limit. Before sending, Switchboard uses Pillow to prepare uploaded still images within a shared 550 KB media budget, preserving the original files. This also applies to scheduled sends and manual retries. Oversized videos, audio, documents, and animated images that cannot fit without conversion are rejected before submission; reduce their size or send a link. At most 10 attachments can be sent together.
+
+External media URLs are passed to the provider without being downloaded or resized by Switchboard. For Telnyx, enable **MMS Transcoding** on the sending messaging profile if those images or videos need resizing. Carrier limits vary; see [Telnyx MMS media and transcoding](https://developers.telnyx.com/docs/messaging/messages/mms-transcoding).
+
 Some inbound phone videos arrive as 3GP files. Install `ffmpeg` on non-Docker hosts for automatic browser-friendly MP4 conversion:
 
 ```bash

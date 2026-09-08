@@ -1414,6 +1414,10 @@ select:focus {
   white-space: nowrap;
 }
 
+.participant-row > .participant-line:empty {
+  display: none;
+}
+
 .participant-name-button {
   background: transparent;
   border: 0;

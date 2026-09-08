@@ -46,6 +46,7 @@ from .google_contacts import GoogleContactsError
 from .http_utils import file_etag, maybe_gzip, parse_byte_range
 from .messaging import MessagingError, configured_messaging_providers, provider_for_number
 from .messaging import send_message as send_provider_message
+from .mms_media import prepare_mms_media
 from .phone import display_phone, normalize_phone
 from .settings import (
     SettingsError,
@@ -662,6 +663,16 @@ def _local_upload_path_for_remote_url(remote_url: str | None) -> Path | None:
         return None
     candidate = _configured_upload_dir() / filename
     return candidate if candidate.is_file() else None
+
+
+def _prepare_message_media_urls(media_urls: list[str]) -> list[str]:
+    if not media_urls:
+        return []
+    return prepare_mms_media(
+        media_urls,
+        upload_dir=_configured_upload_dir(),
+        base_url=_configured_upload_base_url(),
+    )
 
 
 def _attachment_dict(row) -> dict:
@@ -3914,6 +3925,7 @@ def send_api_message(
         if conversation_id:
             with closing(connect()) as conn:
                 _require_conversation_access(conn, int(conversation_id), assigned_phone)
+    media_urls = _prepare_message_media_urls(media_urls)
     result = send_provider_message(
         from_number=from_number or payload.get("from_number"),
         to_numbers=to_numbers,
@@ -4201,11 +4213,12 @@ def _send_scheduled_row(
     if not updated:
         return False
     try:
+        media_urls = _prepare_message_media_urls(scheduled["media_urls"])
         result = send_provider_message(
             from_number=scheduled.get("from_number"),
             to_numbers=scheduled["to_numbers"],
             text=scheduled.get("text") or "",
-            media_urls=scheduled["media_urls"],
+            media_urls=media_urls,
             conversation_id=int(scheduled["conversation_id"]) if scheduled.get("conversation_id") else None,
         )
     except Exception as exc:
@@ -4239,7 +4252,7 @@ def _send_scheduled_row(
     conn.commit()
     if message_id:
         try:
-            _mark_uploaded_attachments_local(message_id, scheduled["media_urls"])
+            _mark_uploaded_attachments_local(message_id, media_urls)
             owner_user_id = int(scheduled.get("limited_user_id") or acting_limited_user_id or 0) or None
             _mark_reply_message_read(
                 message_id,
