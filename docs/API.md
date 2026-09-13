@@ -130,6 +130,53 @@ curl https://switchboard.example/api/assistant/v1/action-reviews/unresolved \
 
 Each result identifies whether a newer inbound message arrived and whether a deferral expired. This endpoint accepts an optional `limit` capped at `200`.
 
+## Limited-user reading preferences
+
+`GET /api/preferences` returns the signed-in limited user's `theme_family`,
+`theme_mode`, and boolean `mark_read_on_open`. The read preference defaults to
+`true` for both new and existing limited accounts, independently of the global
+administrator setting. `GET /api/bootstrap` includes the effective value in
+`mark_read_on_open` and in the limited user's `preferences`.
+
+`POST /api/preferences` saves these fields for the signed-in user. Omit
+`mark_read_on_open` to preserve its current value when changing appearance; when
+provided, it must be a JSON boolean.
+
+After rendering a thread, automatic read marking uses
+`POST /api/conversations/{id}/dealt` with `dealt: true` and
+`read_through_message_id` set to the latest rendered inbound message ID. The
+server updates only that user's read status. If a newer accessible inbound
+message has arrived, it returns `read_applied: false` and leaves it unread.
+
+## Android notifications
+
+`GET /api/mobile/notifications` uses the signed-in Switchboard session cookie,
+including limited-user access checks. Programmatic `/api/v1` Bearer tokens do not
+authenticate this companion-app endpoint. Deployments with authentication disabled
+retain their existing local access behavior.
+
+New Android clients first request `?after_id=latest&limit=50` to establish a
+baseline without replaying history. They then send `after_id=<latest_id>` to fetch
+newly inserted, unread incoming messages. `after_id=0` includes the first message
+after an empty inbox baseline. The older `since=<timestamp>|<message_id>` cursor
+remains supported when `after_id` is absent. Limits are clamped to 1–50.
+
+The response includes `enabled`, `poll_interval_minutes`, `server_time`,
+`account_scope`, `latest_id`, `latest_key`, `has_more`, and `notifications`.
+Each notification contains its message/conversation IDs, sender display name,
+text, attachment count, and timestamp. Continue fetching with the returned cursor
+while `has_more` is true; persist it after displaying the page's notifications.
+Read and archived messages are excluded, and limited users only receive messages
+addressed to their assigned number.
+
+When direct delivery is configured, `direct` contains the ntfy subscription
+`endpoint` (ending in `/json`) and optional `authorization` header. Otherwise it is
+an empty object. The publishing token is never included. Subscription credentials
+are sensitive and should not be logged. The stream carries content-free wakeup
+signals; clients fetch message content from this authenticated endpoint.
+
+See [notification delivery](notifications.md) for setup and lifecycle behavior.
+
 ## Related documentation
 
 - [Project overview and quick start](../README.md)

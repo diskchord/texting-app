@@ -407,6 +407,7 @@ const I18N = {
   en: {
     "app.title": "Switchboard",
     "settings.title": "Settings",
+    "notifications.phone_settings": "Phone notification controls",
     "settings.description": "Changes are saved in Switchboard's local database. .env values are used as install defaults.",
     "settings.close": "Close settings",
     "settings.empty": "No settings are available.",
@@ -558,12 +559,15 @@ const I18N = {
     "users.assignment_badge": "{users}",
     "users.assignment_title": "Limited-user assignment: {users}",
     "preferences.title": "Preferences",
-    "preferences.description": "Adjust your appearance or sign out. Your account is limited to its assigned number.",
+    "preferences.description": "Adjust your appearance and reading preferences, or sign out. Your account is limited to its assigned number.",
     "preferences.appearance": "Appearance",
     "preferences.theme_family": "Theme",
     "preferences.theme_mode": "Mode",
     "preferences.light": "Light",
     "preferences.dark": "Dark",
+    "preferences.reading": "Reading",
+    "preferences.mark_read_on_open": "Mark thread read when opened",
+    "preferences.mark_read_on_open_help": "Automatically mark messages read for your account after opening a conversation.",
     "common.save": "Save",
     "common.cancel": "Cancel",
     "common.remove": "Remove",
@@ -830,6 +834,7 @@ const I18N = {
   es: {
     "app.title": "Switchboard",
     "settings.title": "Ajustes",
+    "notifications.phone_settings": "Controles de notificaciones del teléfono",
     "settings.description": "Los cambios se guardan en la base de datos local de Switchboard. Los valores de .env se usan como valores iniciales de instalación.",
     "settings.close": "Cerrar ajustes",
     "settings.empty": "No hay ajustes disponibles.",
@@ -1230,6 +1235,7 @@ const I18N = {
   fr: {
     "app.title": "Switchboard",
     "settings.title": "Réglages",
+    "notifications.phone_settings": "Commandes des notifications du téléphone",
     "settings.description": "Les changements sont enregistrés dans la base de données locale de Switchboard. Les valeurs .env servent de valeurs d'installation par défaut.",
     "settings.close": "Fermer les réglages",
     "settings.empty": "Aucun réglage disponible.",
@@ -2592,6 +2598,7 @@ function playMessageSound(kind) {
 }
 
 function applyRuntimeSettings() {
+  window.SwitchboardAndroid?.refreshNotifications?.();
   state.language = resolveLanguage(bootstrapSettingValue("ui.language", "auto"));
   configureHotkeys();
   configureAutoRefresh();
@@ -2760,6 +2767,9 @@ function renderLimitedPreferences(preferences = state.bootstrap?.preferences || 
   els.settingsNav.innerHTML = `
     <button class="settings-nav-button active" type="button" data-settings-anchor="settings-appearance">
       ${escapeHtml(t("preferences.appearance"))}
+    </button>
+    <button class="settings-nav-button" type="button" data-settings-anchor="settings-reading">
+      ${escapeHtml(t("preferences.reading"))}
     </button>`;
   els.settingsSections.innerHTML = `
     <section class="settings-section" id="settings-appearance">
@@ -2781,7 +2791,19 @@ function renderLimitedPreferences(preferences = state.bootstrap?.preferences || 
           </select>
         </label>
       </div>
-    </section>`;
+    </section>
+    <section class="settings-section" id="settings-reading">
+      <div class="settings-section-heading"><h3>${escapeHtml(t("preferences.reading"))}</h3></div>
+      <div class="settings-fields">
+        <label class="setting-field setting-toggle">
+          <span>
+            <strong>${escapeHtml(t("preferences.mark_read_on_open"))}</strong>
+            <small class="setting-help">${escapeHtml(t("preferences.mark_read_on_open_help"))}</small>
+          </span>
+          <input type="checkbox" data-preference-key="mark_read_on_open" ${preferences.mark_read_on_open !== false ? "checked" : ""} />
+        </label>
+      </div>
+    </section>${nativeNotificationSettingsHtml()}`;
   els.statsButton.hidden = true;
   els.databaseDownloadButton.hidden = true;
   if (els.settingsSetupButton) els.settingsSetupButton.hidden = true;
@@ -2939,6 +2961,13 @@ function renderTwoFactorSettings(status = state.twoFactor) {
     </div>`;
 }
 
+function nativeNotificationSettingsHtml() {
+  if (!window.SwitchboardAndroid?.showNotificationSettings) return "";
+  return `<section class="settings-section">
+    <button class="small-button" type="button" data-native-notification-settings>${escapeHtml(t("notifications.phone_settings"))}</button>
+  </section>`;
+}
+
 function renderSettings(payload = state.bootstrap?.settings) {
   const sections = payload?.sections || [];
   els.securitySettings.hidden = false;
@@ -2978,7 +3007,7 @@ function renderSettings(payload = state.bootstrap?.settings) {
         </div>
       </div>
     </section>`;
-  els.settingsSections.innerHTML = renderLimitedUsersSection() + numbersSection + sections
+  els.settingsSections.innerHTML = nativeNotificationSettingsHtml() + renderLimitedUsersSection() + numbersSection + sections
     .map(
       (section) => `
         <section class="settings-section" id="${escapeHtml(settingsAnchor(section.name))}">
@@ -3108,6 +3137,7 @@ async function openSettings() {
     if (isLimitedUser()) {
       const preferences = await api("/api/preferences");
       state.bootstrap.preferences = preferences;
+      state.bootstrap.mark_read_on_open = preferences.mark_read_on_open !== false;
       renderLimitedPreferences(preferences);
       els.settingsModal.classList.remove("hidden");
       els.settingsModal.focus();
@@ -4095,11 +4125,13 @@ async function handleLimitedUserAction(button) {
 async function saveLimitedPreferences() {
   const themeFamily = els.settingsSections.querySelector('[data-preference-key="theme_family"]')?.value || "switchboard";
   const themeMode = els.settingsSections.querySelector('[data-preference-key="theme_mode"]')?.value || "light";
+  const markReadOnOpen = els.settingsSections.querySelector('[data-preference-key="mark_read_on_open"]')?.checked ?? true;
   const preferences = await api("/api/preferences", {
     method: "POST",
-    body: JSON.stringify({ theme_family: themeFamily, theme_mode: themeMode }),
+    body: JSON.stringify({ theme_family: themeFamily, theme_mode: themeMode, mark_read_on_open: markReadOnOpen }),
   });
   state.bootstrap.preferences = preferences;
+  state.bootstrap.mark_read_on_open = preferences.mark_read_on_open !== false;
   applyTheme(preferences.theme_family, { mode: preferences.theme_mode });
   return preferences;
 }
@@ -10934,6 +10966,7 @@ function bindEvents() {
       })
         .then((preferences) => {
           state.bootstrap.preferences = preferences;
+          state.bootstrap.mark_read_on_open = preferences.mark_read_on_open !== false;
         })
         .catch((error) => toast(error.message));
     }
@@ -10990,6 +11023,10 @@ function bindEvents() {
     if (voiceGreetingFile) uploadVoiceGreetingFile(voiceGreetingFile);
   });
   els.settingsSections.addEventListener("click", (event) => {
+    if (event.target.closest("[data-native-notification-settings]")) {
+      window.SwitchboardAndroid?.showNotificationSettings?.();
+      return;
+    }
     const userButton = event.target.closest("[data-limited-user-action]");
     if (userButton) {
       handleLimitedUserAction(userButton);

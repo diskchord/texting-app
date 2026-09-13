@@ -29,8 +29,8 @@ android {
         applicationId "com.alexanderpeppe.switchboard"
         minSdk 26
         targetSdk 35
-        versionCode 8
-        versionName "0.8.0"
+        versionCode 9
+        versionName "0.9.0"
         resValue "string", "app_url", switchboardAppUrl
         manifestPlaceholders = [
             usesCleartextTraffic: switchboardAppUrl.startsWith("http://") ? "true" : "false"
@@ -45,4 +45,5 @@ android {
 
 dependencies {
     implementation "androidx.swiperefreshlayout:swiperefreshlayout:1.1.0"
+    testImplementation "junit:junit:4.13.2"
 }

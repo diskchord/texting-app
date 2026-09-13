@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.provider.ContactsContract;
 import android.text.InputType;
 import android.view.Gravity;
@@ -72,6 +73,7 @@ public class MainActivity extends Activity {
     private static final int PHONE_CONTACTS_PERMISSION_REQUEST = 42;
     private static final String APP_ASSET_VERSION = "4615be36";
     private boolean serverUrlDialogOpen = false;
+    private boolean activityResumed = false;
     private boolean mainFrameLoadFailed = false;
     private boolean promptedForServerAfterFailure = false;
     private int lastKeyboardInsetCssPx = -1;
@@ -194,6 +196,7 @@ public class MainActivity extends Activity {
                 if (!mainFrameLoadFailed) {
                     hideConnectionState();
                     sendKeyboardInsetToWeb(Math.max(0, lastKeyboardInsetCssPx));
+                    refreshNativeNotifications();
                 }
             }
 
@@ -506,6 +509,16 @@ public class MainActivity extends Activity {
         }
 
         @JavascriptInterface
+        public void refreshNotifications() {
+            runOnUiThread(MainActivity.this::refreshNativeNotifications);
+        }
+
+        @JavascriptInterface
+        public void showNotificationSettings() {
+            runOnUiThread(MainActivity.this::showNotificationSettingsDialog);
+        }
+
+        @JavascriptInterface
         public void syncPhoneContacts() {
             runOnUiThread(MainActivity.this::startPhoneContactsSync);
         }
@@ -527,6 +540,10 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == NOTIFICATION_PERMISSION_REQUEST) {
+            refreshNativeNotifications();
+            return;
+        }
         if (requestCode != PHONE_CONTACTS_PERMISSION_REQUEST) {
             return;
         }
@@ -701,14 +718,72 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         setIntent(intent);
         openConversationFromIntent(intent);
+        if (intent.getBooleanExtra("show_notification_settings", false)) {
+            intent.removeExtra("show_notification_settings");
+            showNotificationSettingsDialog();
+        }
     }
 
     @Override
     protected void onResume() {
         super.onResume();
+        activityResumed = true;
         NotificationPollService.schedule(this);
-        NotificationPollService.pollNow(this);
+        refreshNativeNotifications();
         refreshWebPageIfStale();
+        if (getIntent().getBooleanExtra("show_notification_settings", false)) {
+            getIntent().removeExtra("show_notification_settings");
+            showNotificationSettingsDialog();
+        }
+    }
+
+    @Override
+    protected void onPause() {
+        activityResumed = false;
+        super.onPause();
+    }
+
+    private void refreshNativeNotifications() {
+        if (!activityResumed || isFinishing()) return;
+        MobileNotificationClient.clearStaleNotifications(this);
+        if (!DirectNotificationService.isConfigured(this)) {
+            stopService(new Intent(this, DirectNotificationService.class));
+        }
+        new Thread(() -> {
+            android.webkit.CookieManager.getInstance().flush();
+            MobileNotificationClient.poll(getApplicationContext());
+            runOnUiThread(() -> {
+                if (activityResumed && !isFinishing()) DirectNotificationService.startIfConfigured(this);
+            });
+        }, "switchboard-notification-settings").start();
+    }
+
+    private void showNotificationSettingsDialog() {
+        if (isFinishing()) return;
+        String message = DirectNotificationService.status(this)
+            + "\n\nDirect push keeps a connection notification visible. Allow unrestricted battery use for delivery while the phone is idle.";
+        new AlertDialog.Builder(this)
+            .setTitle("Phone notifications")
+            .setMessage(message)
+            .setPositiveButton(DirectNotificationService.isPaused(this) ? "Resume" : "Refresh", (dialog, which) -> {
+                DirectNotificationService.setPaused(this, false);
+                requestNotificationPermissionIfNeeded();
+                refreshNativeNotifications();
+            })
+            .setNegativeButton("Pause", (dialog, which) -> DirectNotificationService.setPaused(this, true))
+            .setNeutralButton("Android settings", (dialog, which) -> new AlertDialog.Builder(this)
+                .setTitle("Phone notifications")
+                .setItems(new String[]{"Battery optimization", "Notification permissions"}, (choice, index) -> {
+                    Intent settingsIntent;
+                    if (index == 0) {
+                        settingsIntent = new Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                    } else {
+                        settingsIntent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS)
+                            .putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+                    }
+                    try { startActivity(settingsIntent); } catch (ActivityNotFoundException ignored) { }
+                }).show())
+            .show();
     }
 
     private void requestNotificationPermissionIfNeeded() {
@@ -769,6 +844,8 @@ public class MainActivity extends Activity {
         if (intent == null) {
             return 0;
         }
+        String session = intent.getStringExtra("notification_session");
+        if (session != null && !session.equals(NotificationSession.capture(this).key)) return 0;
         int extra = intent.getIntExtra(NotificationPollService.EXTRA_CONVERSATION_ID, 0);
         if (extra > 0) {
             return extra;
@@ -830,6 +907,8 @@ public class MainActivity extends Activity {
                     return;
                 }
                 ServerUrlStore.set(this, normalized);
+                DirectNotificationService.clearConfiguration(this);
+                refreshNativeNotifications();
                 serverUrlDialogOpen = false;
                 promptedForServerAfterFailure = false;
                 dialog.dismiss();
@@ -840,6 +919,8 @@ public class MainActivity extends Activity {
     }
 
     private void openConversationFromIntent(Intent intent) {
+        String notificationSession = intent.getStringExtra("notification_session");
+        if (notificationSession != null && !notificationSession.equals(NotificationSession.capture(this).key)) return;
         int conversationId = conversationIdFromIntent(intent);
         if (conversationId <= 0 || webView == null) {
             return;
@@ -908,7 +989,7 @@ public class MainActivity extends Activity {
                 String pass = password.getText().toString();
                 AuthStore.save(this, host, user, pass);
                 handler.proceed(user, pass);
-                NotificationPollService.pollNow(this);
+                refreshNativeNotifications();
             })
             .setNegativeButton("Cancel", (dialog, which) -> handler.cancel())
             .setOnCancelListener(dialog -> handler.cancel())

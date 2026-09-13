@@ -5,7 +5,7 @@ import http.client
 import json
 import threading
 import unittest
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from pathlib import Path
 from http.server import ThreadingHTTPServer
 from unittest.mock import patch
@@ -788,7 +788,9 @@ class LimitedUserTests(unittest.TestCase):
 
         self.assertEqual([item["phone_number"] for item in payload["identities"]], [self.first_number])
         self.assertEqual(payload["stats"]["messages"], 1)
-        self.assertEqual(payload["preferences"], {"theme_family": "console", "theme_mode": "dark"})
+        self.assertEqual(payload["preferences"], {
+            "theme_family": "console", "theme_mode": "dark", "mark_read_on_open": True,
+        })
         self.assertTrue(refresh["tokens"]["conversation"])
         with self.assertRaisesRegex(LookupError, "Conversation not found"):
             _get_messages(
@@ -838,12 +840,16 @@ class LimitedUserTests(unittest.TestCase):
         preferences = update_limited_user_preferences(
             created["id"], {"theme_family": "unicorn", "theme_mode": "dark"}
         )
-        self.assertEqual(preferences, {"theme_family": "unicorn", "theme_mode": "dark"})
+        self.assertEqual(preferences, {
+            "theme_family": "unicorn", "theme_mode": "dark", "mark_read_on_open": True,
+        })
         self.assertEqual(preferences, limited_user_preferences(created["id"]))
         legacy_preferences = update_limited_user_preferences(
             created["id"], {"theme_family": "girly", "theme_mode": "light"}
         )
-        self.assertEqual(legacy_preferences, {"theme_family": "unicorn", "theme_mode": "light"})
+        self.assertEqual(legacy_preferences, {
+            "theme_family": "unicorn", "theme_mode": "light", "mark_read_on_open": True,
+        })
 
         updated = update_limited_user(
             created["id"],
@@ -855,6 +861,29 @@ class LimitedUserTests(unittest.TestCase):
         )["user"]
         self.assertGreater(updated["session_version"], created["session_version"])
         self.assertIsNone(principal_from_session(auth.verify_session_payload(token)))
+
+    def test_existing_users_gain_auto_read_and_migration_preserves_their_opt_out(self) -> None:
+        user = create_limited_user({
+            "username": "existing-operator",
+            "password": "correct-horse",
+            "identity_id": self._identity_id(self.first_number),
+        })["user"]
+        update_limited_user_preferences(
+            user["id"], {"theme_family": "unicorn", "theme_mode": "dark"}
+        )
+        # Recreate the schema of an installation from before this preference.
+        self.conn.execute("ALTER TABLE limited_users DROP COLUMN mark_read_on_open")
+        self.conn.commit()
+        init_db(self.conn)
+        self.assertEqual(limited_user_preferences(user["id"]), {
+            "theme_family": "unicorn", "theme_mode": "dark", "mark_read_on_open": True,
+        })
+
+        update_limited_user_preferences(user["id"], {
+            "theme_family": "unicorn", "theme_mode": "dark", "mark_read_on_open": False,
+        })
+        init_db(self.conn)
+        self.assertIs(limited_user_preferences(user["id"])["mark_read_on_open"], False)
 
     def test_limited_send_rejects_a_different_sender_before_provider_call(self) -> None:
         with patch("texting_app.server.send_provider_message") as send:
@@ -976,6 +1005,173 @@ class LimitedUserHttpTests(unittest.TestCase):
         connection.close()
         return status, payload, set_cookie
 
+    def test_direct_notification_endpoint_requires_login_and_scopes_messages(self) -> None:
+        from texting_app import settings
+
+        settings.update_values({"settings": {
+            "notifications.native_enabled": True,
+            "notifications.native_delivery": "direct",
+            "notifications.direct_endpoint": "https://ntfy.example.test/wakeups",
+            "notifications.direct_publish_token": "publish-secret",
+            "notifications.direct_subscribe_token": "read-secret",
+        }})
+        status, payload, _ = self.request("GET", "/api/mobile/notifications?after_id=0")
+        self.assertEqual(status, 401)
+        self.assertNotIn("read-secret", json.dumps(payload))
+        _, _, set_cookie = self.request("POST", "/api/auth/login", body={"username": "operator", "password": "operator-pass"})
+        status, payload, _ = self.request("GET", "/api/mobile/notifications?after_id=0", cookie=set_cookie.split(";", 1)[0])
+        self.assertEqual(status, 200)
+        self.assertEqual(payload["notifications"], [])
+        self.assertEqual(payload["latest_id"], 0)
+        self.assertEqual(payload["direct"]["authorization"], "Bearer read-secret")
+        self.assertNotIn("publish-secret", json.dumps(payload))
+        limited_cookie = set_cookie.split(";", 1)[0]
+        with closing(connect()) as conn:
+            own_message = upsert_message(
+                conn,
+                conversation_id=self.group_conversation,
+                direction="inbound",
+                from_number="+12075551111",
+                to_numbers=[self.first_number],
+                cc_numbers=[],
+                text="Notification for the limited user's line",
+                occurred_at="2026-09-12T19:00:00-04:00",
+            )
+            # An administrator reading the conversation must not consume the
+            # limited user's unread notification.
+            conn.execute(
+                "UPDATE conversations SET dealt_with_at = ? WHERE id = ?",
+                ("2026-09-12T19:01:00-04:00", self.group_conversation),
+            )
+            conn.commit()
+        status, payload, _ = self.request(
+            "GET", "/api/mobile/notifications?after_id=0", cookie=limited_cookie
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["enabled"])
+        self.assertTrue(payload["account_scope"].startswith("limited:"))
+        self.assertEqual([item["message_id"] for item in payload["notifications"]], [own_message])
+        self.assertEqual(payload["notifications"][0]["text"], "Notification for the limited user's line")
+        self.assertEqual(payload["latest_id"], own_message)
+        self.assertEqual(payload["direct"]["authorization"], "Bearer read-secret")
+        self.assertNotIn("Other Line Secret", json.dumps(payload))
+        self.assertNotIn("publish-secret", json.dumps(payload))
+        _, _, set_cookie = self.request("POST", "/api/auth/login", body={"username": "admin", "password": "admin-pass"})
+        status, payload, _ = self.request("GET", "/api/mobile/notifications?after_id=latest", cookie=set_cookie.split(";", 1)[0])
+        self.assertEqual(status, 200)
+        self.assertGreater(payload["latest_id"], 0)
+        self.assertEqual(payload["notifications"], [])
+
+    def test_read_preference_is_personal_persists_and_rejects_invalid_values(self) -> None:
+        _, _, set_cookie = self.request(
+            "POST", "/api/auth/login",
+            body={"username": "operator", "password": "operator-pass"},
+        )
+        cookie = set_cookie.split(";", 1)[0]
+        status, preferences, _ = self.request("GET", "/api/preferences", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIs(preferences["mark_read_on_open"], True)
+
+        other_user = create_limited_user({
+            "username": "other-operator", "password": "operator-pass",
+            "identity_id": list_limited_users()["users"][0]["identity_id"],
+        })["user"]
+        for enabled in (False, True):
+            with self.subTest(enabled=enabled):
+                status, preferences, _ = self.request(
+                    "POST", "/api/preferences", cookie=cookie,
+                    body={"theme_family": "unicorn", "theme_mode": "dark", "mark_read_on_open": enabled},
+                )
+                self.assertEqual(status, 200)
+                self.assertIs(preferences["mark_read_on_open"], enabled)
+                # The quick theme toggle and older clients omit the read setting.
+                status, preferences, _ = self.request(
+                    "POST", "/api/preferences", cookie=cookie,
+                    body={"theme_family": "unicorn", "theme_mode": "light"},
+                )
+                self.assertEqual(status, 200)
+                self.assertIs(preferences["mark_read_on_open"], enabled)
+                status, payload, _ = self.request("GET", "/api/bootstrap", cookie=cookie)
+                self.assertEqual(status, 200)
+                self.assertIs(payload["mark_read_on_open"], enabled)
+                self.assertIs(payload["preferences"]["mark_read_on_open"], enabled)
+                self.assertIs(limited_user_preferences(other_user["id"])["mark_read_on_open"], True)
+
+        for invalid in ("false", 0, None, []):
+            with self.subTest(invalid=invalid):
+                status, _, _ = self.request(
+                    "POST", "/api/preferences", cookie=cookie,
+                    body={"theme_family": "unicorn", "theme_mode": "dark", "mark_read_on_open": invalid},
+                )
+                self.assertEqual(status, 400)
+        _, preferences, _ = self.request("GET", "/api/preferences", cookie=cookie)
+        self.assertIs(preferences["mark_read_on_open"], True)
+
+    def test_limited_auto_read_marks_only_the_users_visible_messages(self) -> None:
+        _, _, set_cookie = self.request(
+            "POST", "/api/auth/login",
+            body={"username": "operator", "password": "operator-pass"},
+        )
+        cookie = set_cookie.split(";", 1)[0]
+        with closing(connect()) as conn:
+            visible_message = upsert_message(
+                conn, conversation_id=self.group_conversation, direction="inbound",
+                from_number="+12075551111", to_numbers=[self.first_number], cc_numbers=[],
+                text="Visible to operator", occurred_at="2026-09-12T10:00:00-04:00",
+            )
+            upsert_message(
+                conn, conversation_id=self.group_conversation, direction="inbound",
+                from_number="+12075551111", to_numbers=[self.second_number], cc_numbers=[],
+                text="Private to the other line", occurred_at="2026-09-12T10:01:00-04:00",
+            )
+            conn.commit()
+        other_user = create_limited_user({
+            "username": "other-reader", "password": "operator-pass",
+            "identity_id": list_limited_users()["users"][0]["identity_id"],
+        })["user"]
+        status, payload, _ = self.request("GET", "/api/bootstrap", cookie=cookie)
+        self.assertEqual(status, 200)
+        self.assertIs(payload["mark_read_on_open"], True)
+        status, payload, _ = self.request(
+            "GET", f"/api/conversations/{self.group_conversation}/messages", cookie=cookie,
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual([m["id"] for m in payload["messages"]], [visible_message])
+        self.assertTrue(payload["conversation"]["needs_attention"])
+        status, payload, _ = self.request(
+            "POST", f"/api/conversations/{self.group_conversation}/dealt", cookie=cookie,
+            body={"dealt": True, "read_through_message_id": visible_message},
+        )
+        self.assertEqual(status, 200)
+        self.assertTrue(payload["read_applied"])
+        self.assertFalse(payload["conversation"]["needs_attention"])
+        with closing(connect()) as conn:
+            self.assertTrue(_get_messages(conn, self.group_conversation)["conversation"]["needs_attention"])
+            self.assertTrue(_get_messages(
+                conn, self.group_conversation, assigned_phone=self.first_number,
+                limited_user_id=other_user["id"],
+            )["conversation"]["needs_attention"])
+            unseen_message = upsert_message(
+                conn, conversation_id=self.group_conversation, direction="inbound",
+                from_number="+12075551111", to_numbers=[self.first_number], cc_numbers=[],
+                text="Arrived after rendering", occurred_at="2026-09-12T10:02:00-04:00",
+            )
+            conn.commit()
+        # A stale rendered watermark cannot consume a newer message.
+        for watermark, applied in ((visible_message, False), (unseen_message, True)):
+            status, payload, _ = self.request(
+                "POST", f"/api/conversations/{self.group_conversation}/dealt", cookie=cookie,
+                body={"dealt": True, "read_through_message_id": watermark},
+            )
+            self.assertEqual(status, 200)
+            self.assertIs(payload["read_applied"], applied)
+            self.assertEqual(payload["conversation"]["needs_attention"], not applied)
+        status, _, _ = self.request(
+            "POST", f"/api/conversations/{self.other_conversation}/dealt", cookie=cookie,
+            body={"dealt": True},
+        )
+        self.assertEqual(status, 404)
+
     def test_limited_login_routes_and_preferences_are_enforced(self) -> None:
         status, payload, set_cookie = self.request(
             "POST",
@@ -1038,7 +1234,9 @@ class LimitedUserHttpTests(unittest.TestCase):
         )
         self.assertEqual(status, 200)
         self.assertEqual(
-            preferences, {"theme_family": "midnight", "theme_mode": "dark"}
+            preferences, {
+                "theme_family": "midnight", "theme_mode": "dark", "mark_read_on_open": True,
+            }
         )
 
         status, send_payload, _ = self.request(

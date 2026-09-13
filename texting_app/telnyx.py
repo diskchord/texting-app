@@ -6,6 +6,7 @@ import sqlite3
 import time
 import urllib.error
 import urllib.request
+from email.header import Header
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
@@ -140,30 +141,43 @@ def _contact_name_for_phone(conn: sqlite3.Connection, phone: str) -> str:
 
 
 def _notify_incoming_message(*, from_number: str, sender_name: str, text: str, media_count: int) -> None:
+    from .notifications import publish_direct_wakeup
+
+    publish_direct_wakeup()
     if not app_settings.get_bool("notifications.ntfy_enabled", config.NTFY_ENABLED):
         return
     url = _ntfy_url()
     if not url:
         return
-    body = _notification_text(text, media_count).encode("utf-8")
-    sender = sender_name.strip() or display_phone(from_number)
-    title = f"Text from {sender}"
-    request = urllib.request.Request(
-        url,
-        data=body,
-        method="POST",
-        headers={
-            "Content-Type": "text/plain; charset=utf-8",
-            "Title": title.replace("\r", " ").replace("\n", " ")[:120],
-            "Tags": "speech_balloon",
-            "Priority": "default",
-        },
-    )
     try:
+        body = _notification_text(text, media_count).encode("utf-8")
+        sender = sender_name.strip() or display_phone(from_number)
+        title = f"Text from {sender}".replace("\r", " ").replace("\n", " ")[:120]
+        if not title.isascii():
+            # urllib encodes headers as Latin-1. ntfy supports RFC 2047, which
+            # preserves Unicode names using ASCII without folded header lines.
+            title = Header(title, "utf-8").encode(linesep=" ")
+        request = urllib.request.Request(
+            url,
+            data=body,
+            method="POST",
+            headers={
+                "Content-Type": "text/plain; charset=utf-8",
+                "Title": title,
+                "Tags": "speech_balloon",
+                "Priority": "default",
+            },
+        )
         with urllib.request.urlopen(request, timeout=5):
             return
+    except urllib.error.HTTPError as exc:
+        print(f"ntfy notification failed: HTTP {exc.code}", flush=True)
+        exc.close()
     except Exception as exc:
-        print(f"ntfy notification failed for {url}: {exc}", flush=True)
+        # Topic paths and query parameters can be credentials. Exceptions may
+        # echo the URL too, so report only the error type and underlying cause.
+        cause = f" ({type(exc.reason).__name__})" if isinstance(exc, urllib.error.URLError) else ""
+        print(f"ntfy notification failed: {type(exc).__name__}{cause}", flush=True)
 
 
 def send_message(

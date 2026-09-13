@@ -159,7 +159,7 @@ Optional integrations include:
 - **Google People API** for Google Contacts synchronization.
 - **Rev.ai** for asynchronous voicemail transcription.
 - **ntfy** for incoming-message notifications.
-- **Android companion** for a dedicated launcher, native file selection, and polling notifications.
+- **Android companion** for a dedicated launcher, native file selection, and direct push through your own ntfy server or periodic notification checks.
 - **Tailscale** for private operator access and an optional provider-reachable path.
 
 ## Data, access, and security
@@ -169,6 +169,8 @@ Switchboard stores conversations, messages, contacts, identities, schedules, set
 Outbound MMS files and uploaded voicemail greetings must be reachable by Telnyx or Twilio. Switchboard stages them under randomized `/uploads/` URLs without browser authentication so the provider can fetch them; received media stays behind Switchboard authentication.
 
 The application includes built-in sign-in, PBKDF2-SHA256 password hashing, signed sessions, optional authenticator-app 2FA and backup codes, provider webhook-signature validation, limited users restricted to one sender number, and separate bearer tokens for the messaging and assistant APIs.
+
+Limited users automatically mark conversations read when opened by default, independently of the administrator's setting. Each user can change this under **Preferences → Reading**. Read status belongs to that user and only covers their assigned number; messages arriving after the displayed thread was fetched remain unread.
 
 Keep TLS in front of a public deployment, protect `.env` and the data directory, and back up attachments alongside SQLite. Switchboard relies on Telnyx or Twilio to transport calls and messages; it does not add end-to-end encryption to carrier SMS or MMS.
 
@@ -190,7 +192,7 @@ Set `TEXTING_PERSONAL_NUMBERS` first so the importer can distinguish incoming fr
 
 ## Android companion
 
-The project in [`mobile/android`](mobile/android) is a small WebView companion for a Switchboard server. Generic builds ask for the server URL on first launch and add native file picking, theme-aware system bars, server switching, and optional polling notifications.
+The project in [`mobile/android`](mobile/android) is a small WebView companion for a Switchboard server. Generic builds ask for the server URL on first launch and add native file picking, theme-aware system bars, server switching, and optional direct push or periodic notifications. Direct push connects to your ntfy server and displays alerts in Switchboard without the ntfy Android app; the existing ntfy-app notification option remains available. See [notification setup](INSTALL.md#11-configure-notifications).
 
 The Android app does not include a hosted Switchboard service; it connects to a deployment you operate or trust. Build instructions are in [INSTALL.md](INSTALL.md), with release-preparation notes in [docs/fdroid.md](docs/fdroid.md).
 

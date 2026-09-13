@@ -7,9 +7,10 @@ import android.content.Intent;
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context context, Intent intent) {
-        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) {
+        if (Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction()) || Intent.ACTION_MY_PACKAGE_REPLACED.equals(intent.getAction())) {
             NotificationPollService.schedule(context);
             NotificationPollService.pollNow(context);
+            DirectNotificationService.startIfConfigured(context);
         }
     }
 }

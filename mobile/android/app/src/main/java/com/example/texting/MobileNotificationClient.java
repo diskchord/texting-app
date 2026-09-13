@@ -11,6 +11,7 @@ import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
+import android.service.notification.StatusBarNotification;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -19,14 +20,11 @@ import java.io.BufferedReader;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.net.HttpURLConnection;
-import java.net.URL;
 import java.nio.charset.StandardCharsets;
 
 final class MobileNotificationClient {
     private static final String CHANNEL_ID = "incoming_texts";
     private static final String PREFS = "texting_notifications";
-    private static final String KEY_INITIALIZED = "initialized";
-    private static final String KEY_LAST_NOTIFICATION = "last_notification_key";
     private static final String KEY_POLL_INTERVAL_MILLIS = "poll_interval_millis";
     private static final long DEFAULT_POLL_INTERVAL_MILLIS = 15 * 60 * 1000L;
     private static final long MIN_POLL_INTERVAL_MILLIS = 15 * 60 * 1000L;
@@ -51,58 +49,52 @@ final class MobileNotificationClient {
         manager.createNotificationChannel(channel);
     }
 
-    static void poll(Context context) {
+    static synchronized void poll(Context context) {
         Context appContext = context.getApplicationContext();
+        if (DirectNotificationService.isPaused(appContext)) return;
+        NotificationSession session = NotificationSession.capture(appContext);
+        if (session.server.isEmpty()) return;
+        clearStaleNotifications(appContext);
         ensureNotificationChannel(appContext);
         SharedPreferences prefs = appContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-        boolean initialized = prefs.getBoolean(KEY_INITIALIZED, false);
-        String since = prefs.getString(KEY_LAST_NOTIFICATION, "");
-        JSONObject payload = fetchNotifications(appContext, initialized ? since : "");
-        if (payload == null) {
-            return;
-        }
-        boolean enabled = payload.optBoolean("enabled", false);
-        long previousInterval = getPollIntervalMillis(appContext);
-        long nextInterval = Math.max(payload.optInt("poll_interval_minutes", 15), 15) * 60L * 1000L;
-        String latestKey = payload.optString("latest_key", "");
-        SharedPreferences.Editor editor = prefs.edit().putLong(KEY_POLL_INTERVAL_MILLIS, nextInterval);
-        if (!initialized) {
-            editor
-                .putBoolean(KEY_INITIALIZED, true)
-                .putString(KEY_LAST_NOTIFICATION, latestKey)
-                .apply();
+        String prefix = session.key + ".";
+        // Drain pages, including more than 20 messages received while disconnected.
+        // A bound keeps a busy server from occupying a job indefinitely.
+        for (int page = 0; page < 100; page++) {
+            boolean initialized = prefs.getBoolean(prefix + "initialized", false);
+            String since = prefs.getString(prefix + "last_key", "");
+            String afterId = prefs.getString(prefix + "after_id", "");
+            JSONObject payload = fetchNotifications(appContext, session, afterId, since);
+            if (payload == null || !session.isCurrent(appContext)) return;
+            DirectNotificationService.saveConfiguration(appContext, session, payload);
+            boolean enabled = payload.optBoolean("enabled", false);
+            long previousInterval = getPollIntervalMillis(appContext);
+            long nextInterval = Math.max(payload.optInt("poll_interval_minutes", 15), 15) * 60L * 1000L;
             if (nextInterval != previousInterval) {
+                prefs.edit().putLong(KEY_POLL_INTERVAL_MILLIS, nextInterval).apply();
                 NotificationPollService.schedule(appContext);
             }
-            return;
-        }
-
-        if (!enabled) {
-            if (!latestKey.isEmpty()) {
-                editor.putString(KEY_LAST_NOTIFICATION, latestKey);
-            }
-            editor.apply();
-            if (nextInterval != previousInterval) {
-                NotificationPollService.schedule(appContext);
-            }
-            return;
-        }
-
-        JSONArray notifications = payload.optJSONArray("notifications");
-        if (notifications != null) {
-            for (int index = 0; index < notifications.length(); index++) {
-                JSONObject item = notifications.optJSONObject(index);
-                if (item != null) {
-                    showNotification(appContext, item);
+            JSONArray notifications = payload.optJSONArray("notifications");
+            if (initialized && enabled) {
+                if (!notificationsAllowed(appContext)) return; // Do not consume undelivered alerts.
+                if (notifications != null) {
+                    for (int index = 0; index < notifications.length(); index++) {
+                        if (!session.isCurrent(appContext) || DirectNotificationService.isPaused(appContext)) return;
+                        JSONObject item = notifications.optJSONObject(index);
+                        if (item != null && !showNotification(appContext, session, item)) return;
+                    }
                 }
             }
-        }
-        if (!latestKey.isEmpty()) {
-            editor.putString(KEY_LAST_NOTIFICATION, latestKey);
-        }
-        editor.apply();
-        if (nextInterval != previousInterval) {
-            NotificationPollService.schedule(appContext);
+            if (!session.isCurrent(appContext)) return;
+            SharedPreferences.Editor editor = prefs.edit()
+                .putBoolean(prefix + "initialized", true)
+                .putString(prefix + "last_key", payload.optString("latest_key", ""));
+            if (payload.has("latest_id")) {
+                editor.putString(prefix + "after_id", String.valueOf(payload.optLong("latest_id", 0)));
+            }
+            // Commit after notifications are posted; stable notification IDs dedupe a crash/replay.
+            if (!editor.commit()) return;
+            if (!initialized || !enabled || !payload.optBoolean("has_more", false)) return;
         }
     }
 
@@ -114,20 +106,15 @@ final class MobileNotificationClient {
         );
     }
 
-    private static JSONObject fetchNotifications(Context context, String since) {
+    private static JSONObject fetchNotifications(Context context, NotificationSession session, String afterId, String since) {
         HttpURLConnection connection = null;
         try {
-            URL url = new URL(notificationsUrl(context, since));
-            connection = (HttpURLConnection) url.openConnection();
-            connection.setConnectTimeout(12000);
-            connection.setReadTimeout(20000);
-            connection.setRequestProperty("Accept", "application/json");
+            connection = session.open(notificationsUrl(session, afterId, since));
             connection.setRequestProperty("User-Agent", "SwitchboardAndroid/0.1");
-            String authorization = AuthStore.authorizationForAppUrl(context);
-            if (!authorization.isEmpty()) {
-                connection.setRequestProperty("Authorization", authorization);
-            }
             int status = connection.getResponseCode();
+            if ((status == 401 || status == 403) && session.isCurrent(context)) {
+                DirectNotificationService.clearConfiguration(context);
+            }
             if (status < 200 || status >= 300) {
                 return null;
             }
@@ -141,12 +128,14 @@ final class MobileNotificationClient {
         }
     }
 
-    private static String notificationsUrl(Context context, String since) {
-        Uri base = Uri.parse(ServerUrlStore.get(context));
+    private static String notificationsUrl(NotificationSession session, String afterId, String since) {
+        Uri base = Uri.parse(session.server);
         Uri.Builder builder = base.buildUpon()
             .encodedPath("/api/mobile/notifications")
             .clearQuery()
-            .appendQueryParameter("limit", "20");
+            .fragment(null)
+            .appendQueryParameter("limit", "50")
+            .appendQueryParameter("after_id", afterId.isEmpty() ? "latest" : afterId);
         if (since != null && !since.isEmpty()) {
             builder.appendQueryParameter("since", since);
         }
@@ -164,15 +153,31 @@ final class MobileNotificationClient {
         return builder.toString();
     }
 
-    private static void showNotification(Context context, JSONObject item) {
+    static boolean notificationsAllowed(Context context) {
         if (Build.VERSION.SDK_INT >= 33
             && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            return;
+            return false;
         }
         NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
-        if (manager == null) {
-            return;
+        if (manager == null || !manager.areNotificationsEnabled()) return false;
+        NotificationChannel channel = manager.getNotificationChannel(CHANNEL_ID);
+        return channel == null || channel.getImportance() != NotificationManager.IMPORTANCE_NONE;
+    }
+
+    static void clearStaleNotifications(Context context) {
+        String current = NotificationSession.capture(context).key;
+        NotificationManager manager = context.getSystemService(NotificationManager.class);
+        if (manager == null) return;
+        for (StatusBarNotification notification : manager.getActiveNotifications()) {
+            if (notification.getTag() != null && !current.equals(notification.getTag())) {
+                manager.cancel(notification.getTag(), notification.getId());
+            }
         }
+    }
+
+    private static boolean showNotification(Context context, NotificationSession session, JSONObject item) {
+        if (!notificationsAllowed(context)) return false;
+        NotificationManager manager = (NotificationManager) context.getSystemService(Context.NOTIFICATION_SERVICE);
         int conversationId = item.optInt("conversation_id", 0);
         int messageId = item.optInt("message_id", conversationId);
         String sender = item.optString("from_display", "");
@@ -184,6 +189,8 @@ final class MobileNotificationClient {
         Intent intent = new Intent(context, MainActivity.class);
         intent.setAction(NotificationPollService.ACTION_OPEN_CONVERSATION);
         intent.putExtra(NotificationPollService.EXTRA_CONVERSATION_ID, conversationId);
+        intent.putExtra("notification_session", session.key);
+        intent.setData(Uri.parse("switchboard://notification/" + session.key + "/" + messageId));
         intent.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent pendingIntent = PendingIntent.getActivity(
             context,
@@ -202,11 +209,14 @@ final class MobileNotificationClient {
             .setStyle(new Notification.BigTextStyle().bigText(body))
             .setContentIntent(pendingIntent)
             .setAutoCancel(true)
+            .setOnlyAlertOnce(true)
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setShowWhen(true)
             .setGroup("texts");
         if (Build.VERSION.SDK_INT < 26) {
             builder.setPriority(Notification.PRIORITY_HIGH);
         }
-        manager.notify(messageId, builder.build());
+        manager.notify(session.key, messageId, builder.build());
+        return true;
     }
 }

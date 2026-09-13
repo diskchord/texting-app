@@ -47,6 +47,7 @@ from .http_utils import file_etag, maybe_gzip, parse_byte_range
 from .messaging import MessagingError, configured_messaging_providers, provider_for_number
 from .messaging import send_message as send_provider_message
 from .mms_media import prepare_mms_media
+from .notifications import direct_configuration
 from .phone import display_phone, normalize_phone
 from .settings import (
     SettingsError,
@@ -454,13 +455,14 @@ def principal_from_session(payload: dict | None) -> dict | None:
         "identity_label": row["identity_label"],
         "theme_family": canonical_theme_family(row["theme_family"]),
         "theme_mode": row["theme_mode"],
+        "mark_read_on_open": bool(row["mark_read_on_open"]),
     }
 
 
 def limited_user_preferences(user_id: int) -> dict:
     with closing(connect()) as conn:
         row = conn.execute(
-            "SELECT theme_family, theme_mode FROM limited_users WHERE id = ? AND is_active = 1",
+            "SELECT theme_family, theme_mode, mark_read_on_open FROM limited_users WHERE id = ? AND is_active = 1",
             (user_id,),
         ).fetchone()
         if not row:
@@ -468,6 +470,7 @@ def limited_user_preferences(user_id: int) -> dict:
         return {
             "theme_family": canonical_theme_family(row["theme_family"]),
             "theme_mode": row["theme_mode"],
+            "mark_read_on_open": bool(row["mark_read_on_open"]),
         }
 
 
@@ -478,19 +481,23 @@ def update_limited_user_preferences(user_id: int, payload: dict) -> dict:
         raise ValueError("Choose a valid theme.")
     if theme_mode not in THEME_MODES:
         raise ValueError("Choose light or dark mode.")
+    mark_read_on_open = payload.get("mark_read_on_open")
+    if "mark_read_on_open" in payload and not isinstance(mark_read_on_open, bool):
+        raise ValueError("Mark read when opened must be true or false.")
     with closing(connect()) as conn:
         result = conn.execute(
             """
             UPDATE limited_users
-            SET theme_family = ?, theme_mode = ?, updated_at = ?
+            SET theme_family = ?, theme_mode = ?,
+                mark_read_on_open = COALESCE(?, mark_read_on_open), updated_at = ?
             WHERE id = ? AND is_active = 1
             """,
-            (theme_family, theme_mode, now_est(), user_id),
+            (theme_family, theme_mode, mark_read_on_open, now_est(), user_id),
         )
         if not result.rowcount:
             raise LookupError("Limited user not found.")
         conn.commit()
-    return {"theme_family": theme_family, "theme_mode": theme_mode}
+    return limited_user_preferences(user_id)
 
 
 def _identity_with_autoreply(conn, identity_id: int) -> dict:
@@ -1749,12 +1756,17 @@ def _mobile_notifications(
 ) -> dict:
     enabled = get_bool("notifications.native_enabled", config.NATIVE_NOTIFICATIONS_ENABLED)
     interval_minutes = max(get_int("notifications.native_interval_minutes", config.NATIVE_NOTIFICATION_INTERVAL_MINUTES), 15)
-    limit = min(int((query.get("limit") or ["20"])[0]), 50)
+    limit = max(1, min(int((query.get("limit") or ["20"])[0]), 50))
     since_at, since_id = _parse_notification_key((query.get("since") or [""])[0])
+    # New clients track insertion IDs so late provider timestamps cannot skip alerts.
+    id_cursor = "after_id" in query
+    after_raw = (query.get("after_id") or [""])[0]
+    has_cursor = after_raw not in {"", "latest"} if id_cursor else bool(since_at)
+    after_id = max(0, int(after_raw)) if id_cursor and has_cursor else 0
     rows = []
     access_sql = f"AND {_message_access_sql('m')}" if assigned_phone else ""
     access_params = [assigned_phone, assigned_phone] if assigned_phone else []
-    if enabled and since_at:
+    if enabled and has_cursor:
         state_join = ""
         state_params: list[str] = []
         read_clause = """
@@ -1774,6 +1786,9 @@ def _mobile_notifications(
                 OR read_state.dealt_with_at IS NULL
                 OR m.occurred_at > read_state.dealt_with_at
             """
+        cursor_sql = "m.id > ?" if id_cursor else "(m.occurred_at > ? OR (m.occurred_at = ? AND m.id > ?))"
+        cursor_params = [after_id] if id_cursor else [since_at, since_at, since_id]
+        order_sql = "m.id ASC" if id_cursor else "m.occurred_at ASC, m.id ASC"
         rows = conn.execute(
             f"""
             SELECT m.id,
@@ -1795,14 +1810,14 @@ def _mobile_notifications(
             WHERE m.direction = 'inbound'
               {access_sql}
               AND COALESCE(c.is_archived, 0) = 0
-              AND (m.occurred_at > ? OR (m.occurred_at = ? AND m.id > ?))
+              AND {cursor_sql}
               AND (
                 {read_clause}
               )
-            ORDER BY m.occurred_at ASC, m.id ASC
+            ORDER BY {order_sql}
             LIMIT ?
             """,
-            (*state_params, *access_params, since_at, since_at, since_id, limit),
+            (*state_params, *access_params, *cursor_params, limit),
         ).fetchall()
     latest = rows[-1] if rows else conn.execute(
         f"""
@@ -1812,7 +1827,7 @@ def _mobile_notifications(
         WHERE m.direction = 'inbound'
           {access_sql}
           AND COALESCE(c.is_archived, 0) = 0
-        ORDER BY m.occurred_at DESC, m.id DESC
+        ORDER BY {"m.id DESC" if id_cursor else "m.occurred_at DESC, m.id DESC"}
         LIMIT 1
         """,
         access_params,
@@ -1861,9 +1876,13 @@ def _mobile_notifications(
         )
     return {
         "enabled": enabled,
+        "account_scope": f"limited:{limited_user_id or 0}" if assigned_phone else "admin",
+        "direct": direct_configuration(),
         "poll_interval_minutes": interval_minutes,
         "server_time": now_est(),
         "latest_key": _notification_key(latest),
+        "latest_id": int(latest["id"]) if latest else 0,
+        "has_more": bool(rows) and len(rows) == limit,
         "notifications": notifications,
     }
 
@@ -2471,7 +2490,11 @@ def _bootstrap(conn, principal: dict | None = None) -> dict:
         "contacts_provider": active_provider(),
         "contact_providers": providers,
         "settings": configured_values() if not assigned_phone else {"sections": []},
-        "mark_read_on_open": get_bool("behavior.mark_read_on_open", True),
+        "mark_read_on_open": (
+            bool((principal or {}).get("mark_read_on_open", True))
+            if assigned_phone
+            else get_bool("behavior.mark_read_on_open", True)
+        ),
         "enter_to_send_desktop": get_bool("behavior.enter_to_send_desktop", True),
         "enter_to_send_mobile": get_bool("behavior.enter_to_send_mobile", False),
         "details_collapsed_default": get_bool("behavior.details_collapsed_default", True),
@@ -2488,6 +2511,7 @@ def _bootstrap(conn, principal: dict | None = None) -> dict:
                     (principal or {}).get("theme_family") or "switchboard"
                 ),
                 "theme_mode": (principal or {}).get("theme_mode") or "light",
+                "mark_read_on_open": bool((principal or {}).get("mark_read_on_open", True)),
             }
             if assigned_phone
             else {}

@@ -50,6 +50,7 @@ CREATE TABLE IF NOT EXISTS limited_users (
   is_active INTEGER NOT NULL DEFAULT 1,
   theme_family TEXT NOT NULL DEFAULT 'switchboard',
   theme_mode TEXT NOT NULL DEFAULT 'light',
+  mark_read_on_open INTEGER NOT NULL DEFAULT 1,
   session_version INTEGER NOT NULL DEFAULT 1,
   last_login_at TEXT,
   created_at TEXT NOT NULL,
@@ -391,6 +392,7 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
           is_active INTEGER NOT NULL DEFAULT 1,
           theme_family TEXT NOT NULL DEFAULT 'switchboard',
           theme_mode TEXT NOT NULL DEFAULT 'light',
+          mark_read_on_open INTEGER NOT NULL DEFAULT 1,
           session_version INTEGER NOT NULL DEFAULT 1,
           last_login_at TEXT,
           created_at TEXT NOT NULL,
@@ -398,6 +400,13 @@ def migrate_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    limited_user_columns = {
+        row["name"] for row in conn.execute("PRAGMA table_info(limited_users)")
+    }
+    if "mark_read_on_open" not in limited_user_columns:
+        conn.execute(
+            "ALTER TABLE limited_users ADD COLUMN mark_read_on_open INTEGER NOT NULL DEFAULT 1"
+        )
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS limited_user_contacts (

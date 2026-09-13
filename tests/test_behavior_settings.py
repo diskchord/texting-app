@@ -1,6 +1,9 @@
 from __future__ import annotations
 
+import json
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from contextlib import ExitStack, closing
@@ -111,13 +114,14 @@ class BehaviorSettingsTests(unittest.TestCase):
             self.assertIs(payload["enter_to_send_desktop"], False)
             self.assertIs(payload["enter_to_send_mobile"], True)
 
-    def test_saved_mark_read_opt_out_survives_the_new_default(self) -> None:
+    def test_admin_mark_read_opt_out_does_not_disable_limited_users_default(self) -> None:
         settings.update_values({"settings": {MARK_READ_KEY: False}})
 
         self.assertFalse(settings.get_bool(MARK_READ_KEY, True))
         admin, limited = self._bootstrap_payloads()
         self.assertIs(admin["mark_read_on_open"], False)
-        self.assertIs(limited["mark_read_on_open"], False)
+        self.assertIs(limited["mark_read_on_open"], True)
+        self.assertIs(limited["preferences"]["mark_read_on_open"], True)
         with closing(connect()) as conn:
             saved = conn.execute(
                 "SELECT value FROM app_settings WHERE key = ?",
@@ -128,6 +132,81 @@ class BehaviorSettingsTests(unittest.TestCase):
 
         settings.update_values({"clear": [MARK_READ_KEY]})
         self.assertTrue(settings.get_bool(MARK_READ_KEY, False))
+
+    @unittest.skipUnless(shutil.which("node"), "Node.js is required for browser behavior tests")
+    def test_limited_preference_controls_auto_read_only_after_rendering(self) -> None:
+        script = APP_JS_PATH.read_text()
+        functions = []
+        for name in ("renderLimitedPreferences", "saveLimitedPreferences", "markConversationReadOnOpen"):
+            match = re.search(rf"^(?:async )?function {name}\([\s\S]*?^}}", script, re.MULTILINE)
+            self.assertIsNotNone(match, name)
+            functions.append(match.group(0))
+        result = subprocess.run(
+            [shutil.which("node"), "-e", r'''
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const functions = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+const controls = {
+  theme_family: { value: "unicorn" },
+  theme_mode: { value: "dark" },
+  mark_read_on_open: { checked: true },
+};
+const calls = [];
+const context = {
+  state: {
+    bootstrap: { access: { limited: true }, preferences: {}, mark_read_on_open: true },
+    renderedInboundConversationId: 12, renderedInboundMessageId: 37,
+    renderedInboundWatermarkReady: false, readOnOpenPendingIds: new Set(),
+    conversationReadMutationIds: new Set(), readOnOpenPromises: new Map(),
+  },
+  els: {
+    securitySettings: {}, settingsNav: {}, statsButton: {}, databaseDownloadButton: {},
+    settingsForm: { querySelector: () => ({}) },
+    settingsSections: { querySelector: (selector) => controls[selector.match(/"(.*?)"/)[1]] },
+  },
+  THEME_FAMILIES: [], t: String, escapeHtml: String,
+  normalizeThemeFamily: String, normalizeThemeMode: String,
+  currentThemeFamily: () => "switchboard", currentThemeMode: () => "light",
+  nativeNotificationSettingsHtml: () => "", applyTheme() {},
+  conversationIsRead: () => false,
+  api: async (url, options) => {
+    assert.equal(url, "/api/preferences");
+    return JSON.parse(options.body);
+  },
+  setConversationRead: (...args) => { calls.push(args); return Promise.resolve(); },
+};
+vm.runInNewContext(functions.join("\n"), context);
+(async () => {
+  context.renderLimitedPreferences();
+  const checkbox = () => context.els.settingsSections.innerHTML.match(/<input[^>]*data-preference-key="mark_read_on_open"[^>]*>/)[0];
+  assert.match(checkbox(), /checked/);
+  assert.equal(context.markConversationReadOnOpen(12, {}), false);
+  assert.equal(calls.length, 0, "An unrendered thread must remain unread");
+  context.state.renderedInboundWatermarkReady = true;
+  assert.equal(context.markConversationReadOnOpen(12, {}), true);
+  await context.state.readOnOpenPromises.get(12);
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0][0], 12);
+  assert.equal(calls[0][1], true);
+  assert.equal(calls[0][2].readThroughMessageId, 37);
+  assert.equal(calls[0][2].enforceReadThrough, true);
+  for (const enabled of [false, true]) {
+    controls.mark_read_on_open.checked = enabled;
+    const preferences = await context.saveLimitedPreferences();
+    assert.equal(preferences.mark_read_on_open, enabled);
+    assert.equal(context.state.bootstrap.mark_read_on_open, enabled);
+    context.renderLimitedPreferences();
+    assert.equal(checkbox().includes("checked"), enabled);
+    const before = calls.length;
+    assert.equal(context.markConversationReadOnOpen(12, {}), enabled);
+    assert.equal(calls.length, before + Number(enabled));
+    await Promise.resolve();
+  }
+})().catch((error) => { console.error(error); process.exitCode = 1; });
+'''],
+            input=json.dumps(functions), text=True, capture_output=True, timeout=15,
+        )
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_composer_enter_contract_is_device_specific_and_preserves_newlines(self) -> None:
         source = APP_JS_PATH.read_text()

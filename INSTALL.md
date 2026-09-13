@@ -313,14 +313,51 @@ NTFY_ENDPOINT=https://ntfy.sh/your-private-topic
 NTFY_ENABLED=1
 ```
 
-Android-native notifications are optional and poll-based:
+Android notifications can use periodic checks or direct push through your own
+ntfy server. Direct push displays notifications in Switchboard and does not
+require the ntfy Android app. Configure it in **Settings → Notifications**:
+
+1. Enable **Phone app native notifications**.
+2. Set **Phone app delivery** to **Direct push through ntfy**.
+3. Enter a **Direct push topic URL**, such as
+   `https://ntfy.example.com/switchboard-wakeup`. Use a separate topic from ntfy app alerts.
+4. If the topic requires authentication, supply a publish token for the server
+   and a separate read-only subscribe token for phones.
+5. Disable **Send notifications to the ntfy app** if Switchboard should replace
+   those alerts. Keep it enabled to use both.
+
+Equivalent environment defaults:
 
 ```env
 TEXTING_NATIVE_NOTIFICATIONS_ENABLED=1
+TEXTING_NATIVE_NOTIFICATION_DELIVERY=direct
+TEXTING_DIRECT_NTFY_ENDPOINT=https://ntfy.example.com/switchboard-wakeup
+TEXTING_DIRECT_NTFY_PUBLISH_TOKEN=
+TEXTING_DIRECT_NTFY_SUBSCRIBE_TOKEN=
+```
+
+Install Android version 0.9.0 or newer, sign in, and allow notifications. The app
+shows an ongoing direct-push connection notification. **Settings → Phone
+notification controls** provides pause/resume and Android battery/notification
+settings. For prompt delivery while idle, exempt Switchboard from battery
+optimization. Private Tailscale endpoints require connectivity from both the
+Switchboard server and phone.
+
+Periodic checks remain available:
+
+```env
+TEXTING_NATIVE_NOTIFICATIONS_ENABLED=1
+TEXTING_NATIVE_NOTIFICATION_DELIVERY=poll
 TEXTING_NATIVE_NOTIFICATION_INTERVAL_MINUTES=15
 ```
 
-Android enforces a 15 minute minimum for periodic background checks and can batch work for battery scheduling.
+Android enforces a 15 minute minimum for periodic background jobs and can defer
+them for battery scheduling. Direct push instead listens continuously and also
+checks for missed messages every 60 seconds while its service is running and
+network access is available.
+
+For missing notifications, configuration precedence, delivery limitations, and
+self-hosted push options, see [Notification delivery](docs/notifications.md).
 
 ## 12. Build The Android Wrapper
 

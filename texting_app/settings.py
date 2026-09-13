@@ -68,7 +68,7 @@ SETTING_DEFS: tuple[SettingDef, ...] = (
         "Behavior",
         "bool",
         "1",
-        help="Automatically marks a conversation read after opening it.",
+        help="Automatically marks a conversation read after opening it. Limited users choose this in their own preferences.",
     ),
     SettingDef(
         "behavior.enter_to_send_desktop",
@@ -135,11 +135,12 @@ SETTING_DEFS: tuple[SettingDef, ...] = (
     ),
     SettingDef(
         "notifications.ntfy_enabled",
-        "Send ntfy notifications",
+        "Send notifications to the ntfy app",
         "Notifications",
         "bool",
         "1" if config.NTFY_ENABLED else "0",
         env_names=("NTFY_ENABLED", "NTFY_ENDPOINT"),
+        help="Keep enabled to receive alerts in the ntfy app. Disable when replacing it with Switchboard direct push.",
     ),
     SettingDef(
         "notifications.ntfy_endpoint",
@@ -156,8 +157,47 @@ SETTING_DEFS: tuple[SettingDef, ...] = (
         "Notifications",
         "bool",
         "1" if config.NATIVE_NOTIFICATIONS_ENABLED else "0",
-        help="Optional Android app notifications. ntfy notifications are separate.",
+        help="Allow the Switchboard Android app to show notifications. The ntfy app option is independent.",
         env_names=("TEXTING_NATIVE_NOTIFICATIONS_ENABLED",),
+    ),
+    SettingDef(
+        "notifications.native_delivery",
+        "Phone app delivery",
+        "Notifications",
+        "select",
+        config.NATIVE_NOTIFICATION_DELIVERY if config.NATIVE_NOTIFICATION_DELIVERY in {"poll", "direct"} else "poll",
+        options=(("poll", "Periodic checks"), ("direct", "Direct push through ntfy")),
+        help="Direct push needs a dedicated topic below and keeps a visible connection notification on Android.",
+        env_names=("TEXTING_NATIVE_NOTIFICATION_DELIVERY",),
+    ),
+    SettingDef(
+        "notifications.direct_endpoint",
+        "Direct push topic URL",
+        "Notifications",
+        "url",
+        config.DIRECT_NTFY_ENDPOINT,
+        help="A separate topic, e.g. https://ntfy.example.com/switchboard-wakeup. Use a different topic from ntfy app alerts.",
+        env_names=("TEXTING_DIRECT_NTFY_ENDPOINT",),
+    ),
+    SettingDef(
+        "notifications.direct_publish_token",
+        "Direct push publish token",
+        "Notifications",
+        "secret",
+        config.DIRECT_NTFY_PUBLISH_TOKEN,
+        secret=True,
+        help="Optional ntfy token with write access to the direct topic. Kept on the server.",
+        env_names=("TEXTING_DIRECT_NTFY_PUBLISH_TOKEN",),
+    ),
+    SettingDef(
+        "notifications.direct_subscribe_token",
+        "Direct push subscribe token",
+        "Notifications",
+        "secret",
+        config.DIRECT_NTFY_SUBSCRIBE_TOKEN,
+        secret=True,
+        help="Optional ntfy token with read-only access to the direct topic. Shared with signed-in Android clients.",
+        env_names=("TEXTING_DIRECT_NTFY_SUBSCRIBE_TOKEN",),
     ),
     SettingDef(
         "notifications.native_interval_minutes",
@@ -571,6 +611,18 @@ def update_values(payload: dict[str, Any]) -> dict[str, Any]:
         raise SettingsError("Settings payload must be an object.")
     timestamp = now_est()
     with _SETTINGS_CACHE_LOCK:
+        # Validate the combined saved/default/draft values before writing anything.
+        if any(key.startswith("notifications.") for key in {*updates, *clear}):
+            from .notifications import validate_direct_settings
+
+            effective = {key: get_value(key) for key in SETTINGS_BY_KEY if key.startswith("notifications.")}
+            for key in clear:
+                if key in effective:
+                    effective[key] = SETTINGS_BY_KEY[key].default
+            for key, value in updates.items():
+                if key in effective:
+                    effective[key] = _coerce_value(SETTINGS_BY_KEY[key], value)
+            validate_direct_settings(effective)
         with closing(connect()) as conn:
             init_db(conn)
             for key in clear:
