@@ -46,6 +46,7 @@ from .google_contacts import GoogleContactsError
 from .http_utils import file_etag, maybe_gzip, parse_byte_range
 from .messaging import MessagingError, configured_messaging_providers, provider_for_number
 from .messaging import send_message as send_provider_message
+from .message_edits import edit_history_for_messages
 from .mms_media import prepare_mms_media
 from .notifications import direct_configuration
 from .phone import display_phone, normalize_phone
@@ -1400,6 +1401,8 @@ def _conversation_text_search_expr(
         clauses.append(f"lower(COALESCE({alias}.text, '')) LIKE ?")
         params.append(f"%{term}%")
     where_sql = " AND ".join(clauses) if clauses else "0"
+    if table == "messages":
+        where_sql = f"{alias}.edit_of_message_id IS NULL AND ({where_sql})"
     access_sql = ""
     access_params: list[str] = []
     if assigned_phone:
@@ -1476,6 +1479,7 @@ def _conversation_message_search_match(
         SELECT id, text, occurred_at
         FROM messages
         WHERE conversation_id = ?
+          AND edit_of_message_id IS NULL
           {access_sql}
           AND {where_sql}
         ORDER BY occurred_at DESC, id DESC
@@ -1621,8 +1625,8 @@ def _list_conversations(
     rows = conn.execute(
         f"""
         SELECT c.*,
-          m.text AS last_text,
-          m.id AS last_message_id,
+          COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = m.edit_of_message_id), m.text) AS last_text,
+          COALESCE(m.edit_of_message_id, m.id) AS last_message_id,
           m.message_type AS last_message_type,
           m.direction AS last_direction,
           m.from_number AS last_from_number,
@@ -1793,7 +1797,7 @@ def _mobile_notifications(
             f"""
             SELECT m.id,
               m.conversation_id,
-              m.text,
+              COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = m.edit_of_message_id), m.text) AS text,
               m.message_type,
               m.occurred_at,
               m.from_number,
@@ -2189,7 +2193,7 @@ def _get_messages(
     before = (query.get("before") or [""])[0]
     before_id_raw = (query.get("before_id") or ["0"])[0]
     before_id = int(before_id_raw) if before_id_raw.isdigit() else 0
-    where = "WHERE m.conversation_id = ?"
+    where = "WHERE m.conversation_id = ? AND m.edit_of_message_id IS NULL"
     params: list = [conversation_id]
     if assigned_phone:
         where += f" AND {_message_access_sql('m')}"
@@ -2197,11 +2201,20 @@ def _get_messages(
     if before and before_id:
         where += " AND (m.occurred_at < ? OR (m.occurred_at = ? AND m.id < ?))"
         params.extend([before, before, before_id])
-    rows_desc = conn.execute(
-        f"""
-        SELECT m.*, i.label AS identity_label, i.color AS identity_color
+    message_select = """
+        SELECT m.*, i.label AS identity_label, i.color AS identity_color,
+          COALESCE(m.edited_at, m.occurred_at) AS last_activity_at,
+          COALESCE((
+            SELECT edit.id FROM messages edit
+            WHERE edit.edit_of_message_id = m.id
+            ORDER BY edit.occurred_at DESC, edit.id DESC LIMIT 1
+          ), m.id) AS read_through_message_id
         FROM messages m
         LEFT JOIN identities i ON i.phone_number = m.from_number
+    """
+    rows_desc = conn.execute(
+        f"""
+        {message_select}
         {where}
         ORDER BY m.occurred_at DESC, m.id DESC
         LIMIT ?
@@ -2209,9 +2222,79 @@ def _get_messages(
         (*params, limit),
     ).fetchall()
     rows = list(reversed(rows_desc))
+    # A refresh can cover more loaded history than the newest page. Return
+    # replacements separately so edits update that history without changing
+    # the main page's chronology or pagination cursor.
+    loaded_after = (query.get("loaded_after") or [""])[0]
+    loaded_after_id_raw = (query.get("loaded_after_id") or [""])[0]
+    loaded_after_id = (
+        int(loaded_after_id_raw)
+        if len(loaded_after_id_raw) <= 19 and loaded_after_id_raw.isdecimal()
+        and 0 < int(loaded_after_id_raw) <= 9223372036854775807 else 0
+    )
+    page_ids = {int(row["id"]) for row in rows}
+    update_rows = []
+    replaced_message_ids = []
+    replacement_targets = set()
+    extra_access_sql = f"AND {_message_access_sql('m')}" if assigned_phone else ""
+    extra_access_params = [assigned_phone, assigned_phone] if assigned_phone else []
+    if loaded_after and loaded_after_id:
+        loaded_rows = conn.execute(
+            f"""
+            {message_select}
+            WHERE m.conversation_id = ?
+              AND (m.edited_at IS NOT NULL OR m.edit_of_message_id IS NOT NULL)
+              AND (m.occurred_at > ? OR (m.occurred_at = ? AND m.id >= ?))
+              {extra_access_sql}
+            """,
+            (conversation_id, loaded_after, loaded_after, loaded_after_id, *extra_access_params),
+        ).fetchall()
+        for row in loaded_rows:
+            if row["edit_of_message_id"] is not None:
+                replaced_message_ids.append(int(row["id"]))
+                replacement_targets.add(int(row["edit_of_message_id"]))
+            elif int(row["id"]) not in page_ids:
+                update_rows.append(row)
+    missing_targets = sorted(replacement_targets - page_ids - {int(row["id"]) for row in update_rows})
+    for offset in range(0, len(missing_targets), 500):
+        chunk = missing_targets[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
+        update_rows.extend(conn.execute(
+            f"""
+            {message_select}
+            WHERE m.conversation_id = ? AND m.id IN ({placeholders})
+              AND m.edit_of_message_id IS NULL {extra_access_sql}
+            """,
+            (conversation_id, *chunk, *extra_access_params),
+        ).fetchall())
+    if loaded_after and loaded_after_id:
+        earlier_targets = [
+            row for row in update_rows
+            if (row["occurred_at"], int(row["id"])) < (loaded_after, loaded_after_id)
+        ]
+        if earlier_targets:
+            # Replacing a cached notice can introduce an original before the
+            # cached page. Include the intervening visible messages as well;
+            # otherwise the client's next "load older" cursor skips that gap.
+            earliest = min(earlier_targets, key=lambda row: (row["occurred_at"], int(row["id"])))
+            gap_rows = conn.execute(
+                f"""
+                {message_select}
+                WHERE m.conversation_id = ? AND m.edit_of_message_id IS NULL
+                  AND (m.occurred_at > ? OR (m.occurred_at = ? AND m.id >= ?))
+                  AND (m.occurred_at < ? OR (m.occurred_at = ? AND m.id < ?))
+                  {extra_access_sql}
+                ORDER BY m.occurred_at, m.id
+                """,
+                (conversation_id, earliest["occurred_at"], earliest["occurred_at"], earliest["id"],
+                 loaded_after, loaded_after, loaded_after_id, *extra_access_params),
+            ).fetchall()
+            updated_ids = {int(row["id"]) for row in update_rows} | page_ids
+            update_rows.extend(row for row in gap_rows if int(row["id"]) not in updated_ids)
+    decoration_rows = [*rows, *update_rows]
     contact_names = _contact_names(
         conn,
-        (row["from_number"] for row in rows if not row["identity_label"]),
+        (row["from_number"] for row in decoration_rows if not row["identity_label"]),
         limited_user_id,
     )
     participants = _participants(
@@ -2224,19 +2307,24 @@ def _get_messages(
         participant["phone_number"]: participant.get("color")
         for participant in participants
     }
-    attachments_by_message: dict[int, list[dict]] = {row["id"]: [] for row in rows}
+    attachments_by_message: dict[int, list[dict]] = {row["id"]: [] for row in decoration_rows}
     message_ids = list(attachments_by_message)
-    if message_ids:
-        placeholders = ",".join("?" for _ in message_ids)
+    edit_histories = edit_history_for_messages(conn, message_ids)
+    for offset in range(0, len(message_ids), 500):
+        chunk = message_ids[offset : offset + 500]
+        placeholders = ",".join("?" for _ in chunk)
         attachment_rows = conn.execute(
             f"SELECT * FROM attachments WHERE message_id IN ({placeholders}) ORDER BY message_id, id",
-            message_ids,
+            chunk,
         ).fetchall()
         for attachment_row in attachment_rows:
             attachments_by_message[attachment_row["message_id"]].append(_attachment_dict(attachment_row))
     messages = []
-    for row in rows:
+    updated_messages = []
+    for row in decoration_rows:
         message = _row_dict(row)
+        message.pop("original_text", None)
+        message.pop("edit_of_message_id", None)
         message["to_numbers"] = from_json(row["to_numbers"], [])
         message["cc_numbers"] = from_json(row["cc_numbers"], [])
         message["from_display"] = (
@@ -2245,7 +2333,9 @@ def _get_messages(
         if row["direction"] == "inbound":
             message["sender_color"] = participant_colors.get(row["from_number"])
         message["attachments"] = attachments_by_message[row["id"]]
-        messages.append(_decorate_message_status(message))
+        message["edit_history"] = edit_histories.get(row["id"], [])
+        target = messages if int(row["id"]) in page_ids else updated_messages
+        target.append(_decorate_message_status(message))
     scheduled_messages = []
     if not before and not before_id:
         scheduled_messages = _scheduled_messages_for_conversation(
@@ -2266,6 +2356,7 @@ def _get_messages(
             SELECT COUNT(*) AS count
             FROM messages
             WHERE conversation_id = ?
+              AND edit_of_message_id IS NULL
               {older_access_sql}
               AND (occurred_at < ? OR (occurred_at = ? AND id < ?))
             """,
@@ -2344,6 +2435,8 @@ def _get_messages(
     return {
         "conversation": conversation,
         "messages": messages,
+        "updated_messages": updated_messages,
+        "replaced_message_ids": replaced_message_ids,
         "has_more": older_count > 0,
         "older_count": older_count,
     }
@@ -3476,8 +3569,8 @@ def _conversation_summary(
     row = conn.execute(
         f"""
         SELECT c.*,
-          m.text AS last_text,
-          m.id AS last_message_id,
+          COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = m.edit_of_message_id), m.text) AS last_text,
+          COALESCE(m.edit_of_message_id, m.id) AS last_message_id,
           m.message_type AS last_message_type,
           m.direction AS last_direction,
           m.from_number AS last_from_number,

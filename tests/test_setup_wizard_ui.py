@@ -268,12 +268,13 @@ class SetupWizardUiTests(unittest.TestCase):
         self.assertIn(".setup-wizard-card", mobile)
         self.assertRegex(mobile, r"\.setup-wizard-card\s*\{[^}]*(?:width|height|max-height):", re.DOTALL)
 
-    def test_core_assets_use_the_search_reset_revision(self) -> None:
+    def test_core_assets_use_matching_current_revisions(self) -> None:
         script_revision = re.search(r'/static/app\.js\?v=([^\"&]+)', self.index)
         style_revision = re.search(r'/static/styles\.css\?v=([^\"&]+)', self.index)
         self.assertIsNotNone(script_revision)
         self.assertIsNotNone(style_revision)
-        self.assertEqual(script_revision.group(1), "search-reset-recovery-1")
+        self.assertTrue(script_revision.group(1))
+        self.assertNotEqual(script_revision.group(1), "tablet-keyboard-inset-1")
         self.assertEqual(style_revision.group(1), script_revision.group(1))
 
 

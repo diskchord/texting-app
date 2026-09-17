@@ -16,6 +16,7 @@ from urllib.parse import unquote, urlparse
 from . import config
 from .db import add_attachment, connect, ensure_conversation, init_db, self_numbers, upsert_message
 from .phone import find_phone_numbers, normalize_phone
+from .message_edits import reconcile_message_edits
 from .timeutil import EST, parse_import_timestamp
 
 
@@ -320,6 +321,7 @@ def import_archive(archive: Path, db_path: Path | None = None, copy_media: bool 
                 )
             if imported and imported % 1000 == 0:
                 conn.commit()
+    reconcile_message_edits(conn)
     conn.commit()
     return {"messages": imported, "attachments": attachments, "skipped_files": skipped}
 

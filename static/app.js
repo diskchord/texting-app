@@ -741,6 +741,9 @@ const I18N = {
     "message.delivery_unconfirmed": "Delivery unconfirmed",
     "message.voicemail": "Voicemail",
     "message.fax": "Fax",
+    "message.edited": "Edited",
+    "message.edited_at": "Edited {time}",
+    "message.previous_versions": "Previous versions",
     "composer.from": "From",
     "composer.message": "Message",
     "composer.media_urls": "Media URLs",
@@ -1142,6 +1145,9 @@ const I18N = {
     "message.delivery_unconfirmed": "Entrega sin confirmar",
     "message.voicemail": "Buzón de voz",
     "message.fax": "Fax",
+    "message.edited": "Editado",
+    "message.edited_at": "Editado {time}",
+    "message.previous_versions": "Versiones anteriores",
     "composer.from": "De",
     "composer.message": "Mensaje",
     "composer.media_urls": "URLs de media",
@@ -1543,6 +1549,9 @@ const I18N = {
     "message.delivery_unconfirmed": "Livraison non confirmée",
     "message.voicemail": "Messagerie vocale",
     "message.fax": "Fax",
+    "message.edited": "Modifié",
+    "message.edited_at": "Modifié {time}",
+    "message.previous_versions": "Versions précédentes",
     "composer.from": "De",
     "composer.message": "Message",
     "composer.media_urls": "URL de médias",
@@ -5265,7 +5274,8 @@ function findReactionTargetMessage(messages, reactionMessage, targetText) {
     if (candidate.from_number && reactionMessage.from_number && candidate.from_number === reactionMessage.from_number) {
       continue;
     }
-    if (reactionComparableText(candidate.text) === comparableTarget) return candidate;
+    const versions = [candidate.text, ...(candidate.edit_history || []).map((version) => version.text)];
+    if (versions.some((text) => reactionComparableText(text) === comparableTarget)) return candidate;
   }
   return null;
 }
@@ -7558,7 +7568,7 @@ function elementFromNode(node) {
 function messageTextElementFromTarget(target) {
   const element = elementFromNode(target);
   if (!element) return null;
-  return element.closest(".message-text") || element.closest(".message-row[data-message-id]")?.querySelector(".message-text") || null;
+  return element.closest(".message-text, .message-edit-version-text") || element.closest(".message-row[data-message-id]")?.querySelector(".message-text") || null;
 }
 
 function rememberMessageSelectAllTarget(target, duration = 6000) {
@@ -7747,11 +7757,13 @@ function commitRenderedInboundWatermark(messages) {
     return message?.direction === "inbound" && Number.isSafeInteger(messageId) && messageId > 0;
   });
   const latestRenderedInbound = renderedInboundMessages.reduce(
-    (latest, message) => (!latest || messageChronologyKey(message) > messageChronologyKey(latest) ? message : latest),
+    (latest, message) => (!latest || messageActivityKey(message) > messageActivityKey(latest) ? message : latest),
     null,
   );
   state.renderedInboundConversationId = state.currentConversationId;
-  state.renderedInboundMessageId = latestRenderedInbound ? Number(latestRenderedInbound.id) : null;
+  state.renderedInboundMessageId = latestRenderedInbound
+    ? Number(latestRenderedInbound.read_through_message_id || latestRenderedInbound.id)
+    : null;
   state.renderedInboundWatermarkReady = true;
   renderReadStateButton(state.currentConversation);
 }
@@ -7766,6 +7778,23 @@ function messageCanBeRetried(message) {
   );
 }
 
+function renderMessageEditHistory(message, open = false) {
+  const history = message.edit_history || [];
+  if (!history.length) return "";
+  const editedTitle = message.edited_at
+    ? t("message.edited_at", { time: formatTime(message.edited_at) })
+    : t("message.edited");
+  return `<details class="message-edit-history"${open ? " open" : ""}>
+    <summary title="${escapeHtml(editedTitle)}">${escapeHtml(t("message.edited"))}</summary>
+    <ol class="message-edit-versions" aria-label="${escapeHtml(t("message.previous_versions"))}">
+      ${history.map((version) => `<li>
+        <time datetime="${escapeHtml(version.occurred_at)}">${escapeHtml(formatTime(version.occurred_at))}</time>
+        <div class="message-edit-version-text">${escapeHtml(version.text)}</div>
+      </li>`).join("")}
+    </ol>
+  </details>`;
+}
+
 function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
   invalidateMessageLayoutCorrections();
   state.messageRenderGeneration += 1;
@@ -7776,6 +7805,12 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
     Number(state.messageDomConversationId) === Number(state.currentConversationId)
       ? captureMessageMediaPlayback()
       : new Map();
+  const openEditHistories =
+    Number(state.messageDomConversationId) === Number(state.currentConversationId)
+      ? new Set([...els.messages.querySelectorAll(".message-edit-history[open]")].map(
+          (details) => details.closest(".message-row[data-message-id]")?.dataset.messageId,
+        ))
+      : new Set();
   state.messageDomConversationId = state.currentConversationId;
   const bottomStickToken = scrollMode === "bottom" ? beginMessageBottomStick() : null;
   if (scrollMode !== "bottom") cancelMessageBottomStick();
@@ -7897,6 +7932,7 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
                 <time>${escapeHtml(formatTime(message.occurred_at))}</time>
                 <span class="message-status ${escapeHtml(statusKind)}" title="${escapeHtml(statusDetail)}">${escapeHtml(statusLabel)}</span>
                 ${inlineActions}
+                ${renderMessageEditHistory(message, openEditHistories.has(messageId))}
               </div>
             </div>
             ${reactions}
@@ -8065,7 +8101,7 @@ function messageCanBeReactedTo(message) {
 }
 
 function reactionTargetFromEvent(event) {
-  if (event.target.closest("a, button, input, textarea, select, audio, video, object, [data-lightbox-src], .message-reaction")) {
+  if (event.target.closest("a, button, input, textarea, select, audio, video, object, [data-lightbox-src], .message-reaction, .message-edit-history")) {
     return null;
   }
   const row = event.target.closest(".message-row[data-message-id]");
@@ -8704,6 +8740,29 @@ function messageChronologyKey(message) {
   return `${String(message?.occurred_at || "")}|${String(message?.id || "").padStart(16, "0")}`;
 }
 
+function messageActivityKey(message) {
+  return messageChronologyKey({
+    occurred_at: message.last_activity_at || message.occurred_at,
+    id: message.read_through_message_id || message.id,
+  });
+}
+
+function oldestLoadedMessage(messages = []) {
+  return messages.filter((message) => {
+    const id = Number(message.id);
+    return Number.isSafeInteger(id) && id > 0 && message.occurred_at;
+  }).reduce((earliest, message) => (
+    !earliest || messageChronologyKey(message) < messageChronologyKey(earliest) ? message : earliest
+  ), null);
+}
+
+function refreshedMessagesQuery(messages = []) {
+  const oldest = oldestLoadedMessage(messages);
+  return oldest
+    ? `&loaded_after=${encodeURIComponent(oldest.occurred_at)}&loaded_after_id=${encodeURIComponent(oldest.id)}`
+    : "";
+}
+
 function mergeRefreshedMessageTail(previousMessages = [], nextMessages = []) {
   if (!previousMessages.length) return nextMessages;
   const retryableOptimisticMessages = previousMessages.filter(
@@ -8742,7 +8801,18 @@ function mergeRefreshedMessageTail(previousMessages = [], nextMessages = []) {
 
 function mergeRefreshedThreadPayload(previousMessages, payload) {
   const freshMessages = payload?.messages || [];
-  const messages = mergeRefreshedMessageTail(previousMessages, freshMessages);
+  const replacedIds = new Set((payload?.replaced_message_ids || []).map(String));
+  const updatedById = new Map((payload?.updated_messages || []).map((message) => [messageIdentityKey(message), message]));
+  const retainedMessages = previousMessages.filter((message) => !replacedIds.has(messageIdentityKey(message))).map((message) => {
+    const update = updatedById.get(messageIdentityKey(message));
+    updatedById.delete(messageIdentityKey(message));
+    return update ? { ...update, ...(message._sparkleUntil ? { _sparkleUntil: message._sparkleUntil } : {}) } : message;
+  });
+  // When an edit targets an older unloaded original, the server also supplies
+  // intervening messages so the next-page cursor still describes a contiguous range.
+  retainedMessages.push(...updatedById.values());
+  retainedMessages.sort((first, second) => messageChronologyKey(first).localeCompare(messageChronologyKey(second)));
+  const messages = mergeRefreshedMessageTail(retainedMessages, freshMessages);
   const preservedOlderCount = Math.max(0, messages.length - freshMessages.length);
   const olderCount = Math.max(0, Number(payload?.older_count || 0) - preservedOlderCount);
   return {
@@ -8753,8 +8823,8 @@ function mergeRefreshedThreadPayload(previousMessages, payload) {
   };
 }
 
-function newMessageItemCount(previousMessages = [], nextMessages = []) {
-  const previousKeys = new Set(previousMessages.map(messageIdentityKey).filter(Boolean));
+function newMessageItemCount(previousMessages = [], nextMessages = [], backfilledMessages = []) {
+  const previousKeys = new Set([...previousMessages, ...backfilledMessages].map(messageIdentityKey).filter(Boolean));
   return nextMessages.reduce((count, message) => {
     const key = messageIdentityKey(message);
     return count + (key && !previousKeys.has(key) ? 1 : 0);
@@ -8921,7 +8991,7 @@ async function refreshCurrentConversationStatus({ knownChanged = false, force = 
       observedConversationToken = next.conversation;
       shouldCommitConversationToken = true;
     }
-    const freshPayload = await api(`/api/conversations/${conversationId}/messages?limit=${limit}`);
+    const freshPayload = await api(`/api/conversations/${conversationId}/messages?limit=${limit}${refreshedMessagesQuery(state.messages)}`);
     if (requestSeq !== state.threadRefreshSeq || state.currentConversationId !== conversationId) return false;
     const payload = mergeRefreshedThreadPayload(state.messages, freshPayload);
     const conversationChanged = !conversationPayloadMatchesState(payload);
@@ -8934,7 +9004,7 @@ async function refreshCurrentConversationStatus({ knownChanged = false, force = 
     }
     mergeConversationIntoLoadedState(payload.conversation);
     if (messagesChanged) {
-      const newMessageCount = newMessageItemCount(state.messages, payload.messages);
+      const newMessageCount = newMessageItemCount(state.messages, payload.messages, payload.updated_messages);
       const hasNewMessages = newMessageCount > 0;
       payload.messages = sparkleNewInboundMessages(state.messages, payload.messages);
       messageScrollMode = shouldStickToBottom ? "bottom" : "preserve";
@@ -9619,7 +9689,7 @@ async function openConversation(id, options = {}) {
   }
   let payload;
   try {
-    payload = await api(`/api/conversations/${conversationId}/messages?limit=80`, { signal: controller.signal });
+    payload = await api(`/api/conversations/${conversationId}/messages?limit=80${refreshedMessagesQuery(cached?.messages || [])}`, { signal: controller.signal });
     if (stageDesktopSwitch && targetMessageId) {
       payload = await expandThreadPayloadToMessage(payload, targetMessageId, {
         conversationId,
@@ -9632,7 +9702,7 @@ async function openConversation(id, options = {}) {
         requestSeq === state.openConversationSeq &&
         Number(state.pendingConversationId) === conversationId
       ) {
-        const freshTail = await api(`/api/conversations/${conversationId}/messages?limit=80`, {
+        const freshTail = await api(`/api/conversations/${conversationId}/messages?limit=80${refreshedMessagesQuery(payload.messages)}`, {
           signal: controller.signal,
         });
         payload = mergeRefreshedThreadPayload(payload.messages, freshTail);
@@ -9660,7 +9730,7 @@ async function openConversation(id, options = {}) {
   const wasNearBottom = cached && !stageDesktopSwitch ? isNearMessageBottom() : true;
   const conversationChanged = !conversationPayloadMatchesState(payload);
   const messagesChanged = !messagePayloadMatchesState(payload);
-  const newMessageCount = cached ? newMessageItemCount(cachedMessages, payload.messages) : 0;
+  const newMessageCount = cached ? newMessageItemCount(cachedMessages, payload.messages, payload.updated_messages) : 0;
   if (stageDesktopSwitch) {
     state.searchTargetMessageId = targetMessageId;
     state.searchTargetTerms = targetMessageId ? targetTerms : [];

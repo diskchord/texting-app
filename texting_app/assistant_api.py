@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from .db import connect, from_json
+from .message_edits import edit_history_for_messages
 from .phone import display_phone, normalize_phone
 from .timeutil import EASTERN, now_est
 
@@ -222,10 +223,11 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
           c.kind,
           c.is_archived,
           trigger.id AS latest_unread_message_id,
-          trigger.text AS latest_unread_text,
+          COALESCE(trigger.edit_of_message_id, trigger.id) AS latest_unread_canonical_message_id,
+          COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = trigger.edit_of_message_id), trigger.text) AS latest_unread_text,
           trigger.occurred_at AS latest_message_at,
           (
-            SELECT COUNT(*) FROM messages um
+            SELECT COUNT(DISTINCT COALESCE(um.edit_of_message_id, um.id)) FROM messages um
             WHERE um.conversation_id = c.id AND {UNREAD_MESSAGE_CLAUSE}
           ) AS unread_count,
           EXISTS (
@@ -292,6 +294,7 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
                     if participant["role"] == "self"
                 ],
                 "latest_unread_message_id": row["latest_unread_message_id"],
+                "latest_unread_canonical_message_id": row["latest_unread_canonical_message_id"],
                 "latest_unread_text": row["latest_unread_text"],
                 "unread_count": int(row["unread_count"]),
                 "latest_message_at": row["latest_message_at"],
@@ -391,11 +394,17 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
         detailed_participants = _contact_details(conn, participants)
         message_rows = conn.execute(
             """
-            SELECT id, conversation_id, direction, from_number, to_numbers, cc_numbers,
-              text, message_type, status, occurred_at, source
-            FROM messages
-            WHERE conversation_id = ?
-            ORDER BY occurred_at DESC, id DESC
+            SELECT m.id, m.conversation_id, m.direction, m.from_number, m.to_numbers, m.cc_numbers,
+              m.text, m.message_type, m.status, m.occurred_at, m.source, m.edited_at,
+              COALESCE(m.edited_at, m.occurred_at) AS last_activity_at,
+              COALESCE((
+                SELECT edit.id FROM messages edit
+                WHERE edit.edit_of_message_id = m.id
+                ORDER BY edit.occurred_at DESC, edit.id DESC LIMIT 1
+              ), m.id) AS read_through_message_id
+            FROM messages m
+            WHERE m.conversation_id = ? AND m.edit_of_message_id IS NULL
+            ORDER BY m.occurred_at DESC, m.id DESC
             LIMIT ?
             """,
             (conversation_id, message_limit + 1),
@@ -403,6 +412,7 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
         has_more = len(message_rows) > message_limit
         message_rows = list(reversed(message_rows[:message_limit]))
         message_ids = [int(row["id"]) for row in message_rows]
+        edit_histories = edit_history_for_messages(conn, message_ids)
         attachments: dict[int, list[dict]] = {message_id: [] for message_id in message_ids}
         if message_ids:
             placeholders = ",".join("?" for _ in message_ids)
@@ -438,6 +448,10 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
                     "message_type": row["message_type"],
                     "status": row["status"],
                     "occurred_at": row["occurred_at"],
+                    "edited_at": row["edited_at"],
+                    "edit_history": edit_histories.get(row["id"], []),
+                    "last_activity_at": row["last_activity_at"],
+                    "read_through_message_id": row["read_through_message_id"],
                     "source": row["source"],
                     "has_media": bool(message_attachments),
                     "attachments": message_attachments,
@@ -588,7 +602,7 @@ def list_unresolved_action_reviews(query: dict[str, list[str]]) -> dict:
               c.title,
               c.kind,
               c.is_archived,
-              trigger.text AS through_message_text,
+              COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = trigger.edit_of_message_id), trigger.text) AS through_message_text,
               trigger.occurred_at AS through_message_at,
               EXISTS (
                 SELECT 1 FROM messages newer

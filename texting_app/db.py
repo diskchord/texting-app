@@ -158,6 +158,9 @@ CREATE TABLE IF NOT EXISTS messages (
   to_numbers TEXT NOT NULL DEFAULT '[]',
   cc_numbers TEXT NOT NULL DEFAULT '[]',
   text TEXT NOT NULL DEFAULT '',
+  original_text TEXT,
+  edited_at TEXT,
+  edit_of_message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
   message_type TEXT NOT NULL DEFAULT 'SMS',
   status TEXT NOT NULL DEFAULT 'received',
   occurred_at TEXT NOT NULL,
@@ -349,6 +352,9 @@ def init_db(conn: sqlite3.Connection) -> None:
     conn.executescript(SCHEMA)
     migrate_schema(conn)
     seed_identities(conn)
+    from .message_edits import backfill_message_edits
+
+    backfill_message_edits(conn)
     conn.execute(
         """
         INSERT OR IGNORE INTO app_metadata(key, value, updated_at)
@@ -364,6 +370,15 @@ def init_db(conn: sqlite3.Connection) -> None:
 
 
 def migrate_schema(conn: sqlite3.Connection) -> None:
+    message_columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
+    for name, definition in {
+        "original_text": "TEXT",
+        "edited_at": "TEXT",
+        "edit_of_message_id": "INTEGER REFERENCES messages(id) ON DELETE CASCADE",
+    }.items():
+        if name not in message_columns:
+            conn.execute(f"ALTER TABLE messages ADD COLUMN {name} {definition}")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_messages_edit_of ON messages(edit_of_message_id)")
     conn.execute(
         """
         CREATE TABLE IF NOT EXISTS app_metadata (
@@ -955,7 +970,8 @@ def upsert_message(
         )
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(import_source_id) DO UPDATE SET
-          text = excluded.text,
+          text = CASE WHEN messages.original_text IS NULL AND messages.edit_of_message_id IS NULL
+            THEN excluded.text ELSE messages.text END,
           updated_at = excluded.updated_at
         """,
         values,

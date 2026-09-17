@@ -18,7 +18,7 @@ Provider dashboards are built around APIs. Switchboard adds the everyday texting
 
 | Area | What Switchboard provides |
 | --- | --- |
-| Messaging | Direct and group SMS/MMS, media attachments, reactions, delivery states, provider errors, and manual retry. |
+| Messaging | Direct and group SMS/MMS, media attachments, reactions, edit history, delivery states, provider errors, and manual retry. |
 | Inbox | Search across contacts, numbers, message text, and queued sends; unread, hidden, and bulk actions. |
 | Scheduling | Future SMS/MMS, inline queue state, send-now and cancel controls, failure recovery, and restart-safe workers. |
 | Numbers | Multiple Telnyx or Twilio identities with labels, colors, provider routing, default sender, and per-number rules. |
@@ -34,6 +34,8 @@ Switchboard also supports Telnyx fax, vacation auto-replies, ntfy and Android no
 ### Group texting without rewriting history
 
 Create direct and group conversations from the same composer. Name a group, rename participants, and give each person a color so a busy thread stays readable.
+
+Incoming `Edited to “…”` notices update the original message when they clearly match a message from the same sender and recipients within 15 minutes. Click **Edited** to see previous versions and their timestamps. Existing notices are processed on startup, and ambiguous notices remain separate messages.
 
 Open **Members** to add or remove recipients. A membership change creates a linked conversation for the new audience instead of mutating the existing thread, so the original messages remain intact.
 

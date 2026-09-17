@@ -96,6 +96,8 @@ curl 'https://switchboard.example/api/assistant/v1/conversations/142/context?mes
 
 Context includes bounded message and attachment metadata, participant contact details, and queued outgoing messages. It does not expose attachment paths, provider payloads, or contact-provider raw data.
 
+Recognized edits appear as one message with the current `text`, the original `id` and `occurred_at`, `edited_at`, and an `edit_history` of prior `{text, occurred_at}` versions. Its `read_through_message_id` identifies the latest revision event. Unread summaries keep that event in `latest_unread_message_id` for review tracking and expose the original message as `latest_unread_canonical_message_id`. Use the event ID as `through_message_id` when recording a review so a later edit can reopen it.
+
 `message_limit` defaults to `20` and is capped at `100`.
 
 ### Record review state
@@ -144,7 +146,9 @@ provided, it must be a JSON boolean.
 
 After rendering a thread, automatic read marking uses
 `POST /api/conversations/{id}/dealt` with `dealt: true` and
-`read_through_message_id` set to the latest rendered inbound message ID. The
+`read_through_message_id` set to the rendered inbound message's
+`read_through_message_id` with the latest `last_activity_at` (breaking ties by
+that event ID). For unedited messages this is the original message ID. The
 server updates only that user's read status. If a newer accessible inbound
 message has arrived, it returns `read_applied: false` and leaves it unread.
 

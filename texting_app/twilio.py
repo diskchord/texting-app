@@ -26,6 +26,7 @@ from .db import (
     upsert_message,
 )
 from .phone import normalize_phone
+from .message_edits import reconcile_message_edits
 from .telnyx import _contact_name_for_phone, _notify_incoming_message
 from .timeutil import normalize_iso_timestamp, now_est
 
@@ -382,6 +383,7 @@ def _store_inbound_message(conn: sqlite3.Connection, params: dict[str, Any]) -> 
     if not is_new_message:
         return message_id
 
+    reconcile_message_edits(conn, conversation_id)
     # Commit the message, remote metadata, and jobs before optional notification
     # and autoreply I/O. The daemon worker can only claim jobs after this commit.
     conn.commit()

@@ -28,6 +28,7 @@ from .db import (
     upsert_message,
 )
 from .phone import display_phone, normalize_phone
+from .message_edits import reconcile_message_edits
 from .timeutil import normalize_iso_timestamp, now_est
 
 
@@ -753,6 +754,7 @@ def _store_webhook_message(conn, event: dict[str, Any], raw_event: dict[str, Any
     )
     add_provider_message_ref(conn, provider="telnyx", provider_message_id=telnyx_id, message_id=message_id)
     if direction == "inbound":
+        reconcile_message_edits(conn, conversation_id)
         # The worker cannot claim these jobs until this prompt commit succeeds.
         conn.commit()
         _notify_incoming_message(

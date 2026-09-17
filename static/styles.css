@@ -2001,6 +2001,53 @@ select:focus {
   color: rgba(255, 255, 255, 0.78);
 }
 
+.message-edit-history {
+  min-width: 0;
+  max-width: 100%;
+  cursor: default;
+}
+
+.message-edit-history[open] {
+  flex-basis: 100%;
+}
+
+.message-edit-history > summary {
+  width: fit-content;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.message-edit-history > summary:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.message-edit-versions {
+  list-style: none;
+  margin: 8px 0 0;
+  padding: 0;
+}
+
+.message-edit-versions > li {
+  border-top: 1px solid currentColor;
+  padding: 8px 0;
+}
+
+.message-edit-versions > li:last-child {
+  padding-bottom: 0;
+}
+
+.message-edit-version-text {
+  margin-top: 4px;
+  font-size: 13px;
+  line-height: 1.45;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  user-select: text;
+}
+
 .message-assignment-badge {
   background: color-mix(in srgb, var(--accent-3) 10%, var(--bubble-in));
   font-size: 9px;
