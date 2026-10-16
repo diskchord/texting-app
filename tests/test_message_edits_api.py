@@ -9,6 +9,7 @@ from unittest.mock import patch
 from texting_app import config
 from texting_app.assistant_api import (
     get_conversation_context,
+    list_conversations,
     list_unread_conversations,
     list_unresolved_action_reviews,
     record_action_review,
@@ -74,6 +75,40 @@ class EditedMessageApiTests(unittest.TestCase):
         review = list_unresolved_action_reviews({})["action_reviews"][0]
         self.assertTrue(review["has_new_messages"])
         self.assertEqual(review["through_message_text"], "Please print the red invoice.")
+
+    def test_all_history_finds_read_edits_and_pages_by_canonical_messages(self) -> None:
+        original = self.message("Please print the green invoice.", 0)
+        newer = self.message("Another unrelated question.", 1)
+        edit = self.message('Edited to “Please print the blue invoice.”', 2)
+        self.conn.execute(
+            "UPDATE conversations SET dealt_with_at = ? WHERE id = ?",
+            ("2026-09-17T10:03:00-04:00", self.conversation_id),
+        )
+        self.conn.commit()
+
+        self.assertEqual(list_unread_conversations({})["conversations"], [])
+        summary = list_conversations({"scope": ["all"]})["conversations"][0]
+        self.assertFalse(summary["is_unread"])
+        self.assertEqual(summary["latest_message_id"], edit)
+        self.assertEqual(summary["latest_message_canonical_message_id"], original)
+        self.assertEqual(summary["latest_message_text"], "Please print the blue invoice.")
+        self.assertIsNone(summary["latest_unread_message_id"])
+
+        first = get_conversation_context(self.conversation_id, {"message_limit": ["1"]})
+        self.assertEqual([message["id"] for message in first["messages"]], [newer])
+        self.assertTrue(first["has_more"])
+        older = get_conversation_context(self.conversation_id, {
+            "message_limit": ["1"],
+            "before": [first["next_before"]],
+            "before_id": [str(first["next_before_id"])],
+        })
+        self.assertEqual([message["id"] for message in older["messages"]], [original])
+        self.assertEqual(older["messages"][0]["read_through_message_id"], edit)
+        self.assertEqual(older["messages"][0]["text"], "Please print the blue invoice.")
+        self.assertEqual(older["messages"][0]["edit_history"][0]["text"], "Please print the green invoice.")
+        self.assertFalse(older["has_more"])
+        self.assertIsNone(older["next_before"])
+        self.assertIsNone(older["next_before_id"])
 
     def test_refresh_returns_old_canonical_and_removes_cached_notice_without_skewing_page(self) -> None:
         original = self.message("Please print the green invoice.", 0)

@@ -37,6 +37,7 @@ class MessageEditHistoryUiTests(unittest.TestCase):
             "state": state.group(0),
             "translations": translations.group(0),
             "reactions": "const REACTION_INVISIBLE_PATTERN" + reaction_constants,
+            "diff": (ROOT / "static" / "message-diff.js").read_text().replace("export ", ""),
             "functions": [
                 _function_source(script, name)
                 for name in (
@@ -44,7 +45,9 @@ class MessageEditHistoryUiTests(unittest.TestCase):
                     "emojiLikeSymbolFromText", "normalizeReactionIcon", "parseMessageReaction",
                     "reactionComparableText", "findReactionTargetMessage", "messagesWithInlineReactions",
                     "messageCanBeReactedTo", "messageCanBeRetried", "reactionTargetFromEvent",
-                    "renderMessageEditHistory", "renderMessages", "messageIdentityKey", "messageChronologyKey",
+                    "renderMessageEditHistory", "renderMessageEditVersions", "renderMessageEditHistoryModal",
+                    "openMessageEditHistory", "closeMessageEditHistory", "handleMessageEditHistoryKeydown",
+                    "messageById", "renderMessages", "messageIdentityKey", "messageChronologyKey",
                     "messageActivityKey", "commitRenderedInboundWatermark", "oldestLoadedMessage", "refreshedMessagesQuery",
                     "mergeRefreshedMessageTail", "mergeRefreshedThreadPayload", "newMessageItemCount",
                 )
@@ -59,11 +62,23 @@ class MessageEditHistoryUiTests(unittest.TestCase):
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
-    def test_current_message_and_safe_localized_version_history_render_together(self) -> None:
+    def test_current_message_has_localized_history_button_without_inline_versions(self) -> None:
         self.run_scenario("render_history")
 
-    def test_expanded_history_survives_refresh_but_not_a_thread_switch(self) -> None:
-        self.run_scenario("preserve_disclosure")
+    def test_dialog_highlights_successive_changes_including_a_reverted_revision(self) -> None:
+        self.run_scenario("version_diffs")
+
+    def test_version_history_escapes_message_text_and_timestamps(self) -> None:
+        self.run_scenario("safe_history")
+
+    def test_open_dialog_survives_refresh_but_closes_on_thread_switch_or_removal(self) -> None:
+        self.run_scenario("preserve_dialog")
+
+    def test_dialog_keyboard_navigation_traps_focus_and_escape_restores_the_trigger(self) -> None:
+        self.run_scenario("dialog_keyboard")
+
+    def test_edit_history_button_does_not_activate_message_reactions(self) -> None:
+        self.run_scenario("history_reactions")
 
     def test_reactions_stay_on_the_message_when_the_quoted_text_was_edited(self) -> None:
         self.run_scenario("reactions")

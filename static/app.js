@@ -1,3 +1,5 @@
+import { messageTextDiff } from "./message-diff.js?v=message-edit-dialog-1";
+
 const state = {
   bootstrap: null,
   conversations: [],
@@ -16,6 +18,8 @@ const state = {
   currentConversationId: null,
   currentConversation: null,
   messages: [],
+  editHistoryMessageId: null,
+  editHistoryConversationId: null,
   retryingMessageIds: new Set(),
   hasMoreMessages: false,
   olderCount: 0,
@@ -47,6 +51,7 @@ const state = {
   recipientDraft: [],
   recipientDraftLabels: {},
   composerDraftsByRecipient: new Map(),
+  sharedDraftDiscardingIds: new Set(),
   recipientSuggestions: [],
   recipientSuggestionIndex: -1,
   recipientSuggestionSeq: 0,
@@ -225,6 +230,10 @@ const els = {
   groupMemberInput: document.querySelector("#groupMemberInput"),
   groupMemberSuggestions: document.querySelector("#groupMemberSuggestions"),
   groupMembersCreate: document.querySelector("#groupMembersCreate"),
+  messageEditHistoryModal: document.querySelector("#messageEditHistoryModal"),
+  messageEditHistoryBody: document.querySelector("#messageEditHistoryBody"),
+  messageEditHistoryClose: document.querySelector("#messageEditHistoryClose"),
+  messageEditHistoryDone: document.querySelector("#messageEditHistoryDone"),
   scheduleModal: document.querySelector("#scheduleModal"),
   scheduleForm: document.querySelector("#scheduleForm"),
   scheduleTime: document.querySelector("#scheduleTime"),
@@ -247,6 +256,13 @@ const els = {
   messages: document.querySelector("#messages"),
   newMessagesButton: null,
   composer: document.querySelector(".composer"),
+  sharedDraft: document.querySelector("#sharedDraft"),
+  sharedDraftTitle: document.querySelector("#sharedDraftTitle"),
+  sharedDraftText: document.querySelector("#sharedDraftText"),
+  sharedDraftNotice: document.querySelector("#sharedDraftNotice"),
+  sharedDraftHint: document.querySelector("#sharedDraftHint"),
+  sharedDraftUse: document.querySelector("#sharedDraftUse"),
+  sharedDraftDiscard: document.querySelector("#sharedDraftDiscard"),
   messageText: document.querySelector("#messageText"),
   messageCounter: document.querySelector("#messageCounter"),
   mediaUrls: document.querySelector("#mediaUrls"),
@@ -744,12 +760,26 @@ const I18N = {
     "message.edited": "Edited",
     "message.edited_at": "Edited {time}",
     "message.previous_versions": "Previous versions",
+    "message.edit_history": "Message edit history",
+    "message.current_version": "Current version",
+    "message.original_version": "Original",
+    "message.version_number": "Version {number}",
+    "message.changes_from_previous": "Changes from the previous version",
+    "message.added": "Added",
+    "message.removed": "Removed",
     "composer.from": "From",
     "composer.message": "Message",
     "composer.media_urls": "Media URLs",
     "composer.upload": "Upload media",
     "composer.send": "Send",
     "composer.requires_content": "Message text or attachment is required.",
+    "shared_draft.title": "Shared draft",
+    "shared_draft.use": "Use draft",
+    "shared_draft.discard": "Discard",
+    "shared_draft.discard_title": "Discard this shared draft for everyone",
+    "shared_draft.notice": "Visible to everyone who can view this thread. Stays until discarded, even after sending.",
+    "shared_draft.composer_busy": "Clear your message and attachments to use this draft.",
+    "shared_draft.discarded": "Shared draft discarded.",
     "schedule.title": "Schedule send",
     "schedule.send_at": "Send at",
     "schedule.queue": "Queue",
@@ -1148,12 +1178,26 @@ const I18N = {
     "message.edited": "Editado",
     "message.edited_at": "Editado {time}",
     "message.previous_versions": "Versiones anteriores",
+    "message.edit_history": "Historial de cambios del mensaje",
+    "message.current_version": "Versión actual",
+    "message.original_version": "Original",
+    "message.version_number": "Versión {number}",
+    "message.changes_from_previous": "Cambios respecto a la versión anterior",
+    "message.added": "Añadido",
+    "message.removed": "Eliminado",
     "composer.from": "De",
     "composer.message": "Mensaje",
     "composer.media_urls": "URLs de media",
     "composer.upload": "Subir media",
     "composer.send": "Enviar",
     "composer.requires_content": "Se requiere texto o adjunto.",
+    "shared_draft.title": "Borrador compartido",
+    "shared_draft.use": "Usar borrador",
+    "shared_draft.discard": "Descartar",
+    "shared_draft.discard_title": "Descartar este borrador compartido para todos",
+    "shared_draft.notice": "Visible para todos los que pueden ver este hilo. Se conserva hasta que se descarte, incluso después de enviar.",
+    "shared_draft.composer_busy": "Borra tu mensaje y los archivos adjuntos para usar este borrador.",
+    "shared_draft.discarded": "Borrador compartido descartado.",
     "schedule.title": "Programar envío",
     "schedule.send_at": "Enviar a las",
     "schedule.queue": "Encolar",
@@ -1552,12 +1596,26 @@ const I18N = {
     "message.edited": "Modifié",
     "message.edited_at": "Modifié {time}",
     "message.previous_versions": "Versions précédentes",
+    "message.edit_history": "Historique des modifications du message",
+    "message.current_version": "Version actuelle",
+    "message.original_version": "Original",
+    "message.version_number": "Version {number}",
+    "message.changes_from_previous": "Modifications depuis la version précédente",
+    "message.added": "Ajouté",
+    "message.removed": "Supprimé",
     "composer.from": "De",
     "composer.message": "Message",
     "composer.media_urls": "URL de médias",
     "composer.upload": "Téléverser un média",
     "composer.send": "Envoyer",
     "composer.requires_content": "Un message ou une pièce jointe est requis.",
+    "shared_draft.title": "Brouillon partagé",
+    "shared_draft.use": "Utiliser le brouillon",
+    "shared_draft.discard": "Supprimer",
+    "shared_draft.discard_title": "Supprimer ce brouillon partagé pour tout le monde",
+    "shared_draft.notice": "Visible par toute personne ayant accès à ce fil. Conservé jusqu’à sa suppression, même après l’envoi.",
+    "shared_draft.composer_busy": "Effacez votre message et les pièces jointes pour utiliser ce brouillon.",
+    "shared_draft.discarded": "Brouillon partagé supprimé.",
     "schedule.title": "Programmer l'envoi",
     "schedule.send_at": "Envoyer à",
     "schedule.queue": "Mettre en file",
@@ -1874,6 +1932,7 @@ function pushMobileThreadState(detail = {}) {
 }
 
 function closeMobileThread({ fromHistory = false } = {}) {
+  if (isModalOpen(els.messageEditHistoryModal)) closeMessageEditHistory();
   clearStatusPoll();
   cancelPendingConversationOpen({ renderList: false, restorePoll: false });
   saveComposerDraftForCurrentRecipients();
@@ -1914,6 +1973,10 @@ function handleNavigationPop(event) {
 }
 
 window.textingCloseThreadForNativeBack = () => {
+  if (isModalOpen(els.messageEditHistoryModal)) {
+    closeMessageEditHistory({ restoreFocus: true });
+    return true;
+  }
   if (isSetupWizardOpen()) {
     requestSetupWizardClose().catch((error) => toast(error.message));
     return true;
@@ -4771,9 +4834,11 @@ function updateMessageCounter() {
   els.messageCounter.textContent = units === 0 ? `0/${currentLimit}` : `${units}/${currentLimit} · ${segmentLabel}`;
   els.messageCounter.title = `${encoding} text encoding`;
   resizeComposerTextArea({ preserveViewport: true });
+  renderSharedDraft();
 }
 
 function renderUploadedMedia() {
+  renderSharedDraft();
   const activeUploads = state.mediaUploadProgress || [];
   if (!state.uploadedMedia.length && !activeUploads.length) {
     els.uploadList.classList.add("hidden");
@@ -6800,6 +6865,7 @@ function mergeThreadConversationFreshnessIntoList(conversation) {
     "needs_attention",
     "is_archived",
     "updated_at",
+    "shared_draft",
   ].forEach((key) => {
     if (Object.prototype.hasOwnProperty.call(conversation, key)) update[key] = conversation[key];
   });
@@ -7069,6 +7135,7 @@ async function searchRecipientSuggestions() {
 }
 
 function renderThreadHeader() {
+  renderSharedDraft();
   if (!state.currentConversation) {
     els.threadKind.textContent = t("thread.new");
     els.threadTitle.textContent = t("conversation.new");
@@ -7319,7 +7386,95 @@ function conversationDraftSnapshot(conversation) {
     .filter((participant) => participant.role === "participant")
     .map((participant) => participant.phone_number);
   const key = composerDraftKey(recipients);
-  return key ? state.composerDraftsByRecipient.get(key) : null;
+  const localDraft = key ? state.composerDraftsByRecipient.get(key) : null;
+  return composerSnapshotHasContent(localDraft) ? localDraft : conversationSharedDraft(conversation);
+}
+
+function conversationSharedDraft(conversation) {
+  const draft = conversation?.shared_draft;
+  return draft && Number(draft.conversation_id) === Number(conversation.id) && draft.revision && String(draft.text || "").trim()
+    ? draft
+    : null;
+}
+
+function currentSharedDraft() {
+  return Number(state.currentConversation?.id) === Number(state.currentConversationId)
+    ? conversationSharedDraft(state.currentConversation)
+    : null;
+}
+
+function renderSharedDraft() {
+  if (!els.sharedDraft) return;
+  const draft = currentSharedDraft();
+  els.sharedDraft.classList.toggle("hidden", !draft);
+  if (els.sharedDraftText.textContent !== (draft?.text || "")) {
+    els.sharedDraftText.textContent = draft?.text || "";
+  }
+  if (!draft) return;
+  const uploading = Boolean(state.mediaUploadProgress.length);
+  const composerBusy = uploading || !composerIsEmpty();
+  const discarding = state.sharedDraftDiscardingIds.has(Number(draft.conversation_id));
+  els.sharedDraftTitle.textContent = t("shared_draft.title");
+  els.sharedDraftNotice.textContent = t("shared_draft.notice");
+  els.sharedDraftUse.textContent = t("shared_draft.use");
+  els.sharedDraftUse.disabled = composerBusy || discarding || Boolean(state.pendingConversationId);
+  els.sharedDraftDiscard.textContent = t("shared_draft.discard");
+  els.sharedDraftDiscard.title = t("shared_draft.discard_title");
+  els.sharedDraftDiscard.disabled = discarding || Boolean(state.pendingConversationId);
+  els.sharedDraftHint.textContent = composerBusy ? t(uploading ? "upload.uploading" : "shared_draft.composer_busy") : "";
+  els.sharedDraftHint.classList.toggle("hidden", !composerBusy);
+}
+
+function useSharedDraft() {
+  if (state.pendingConversationId) return;
+  const draft = currentSharedDraft();
+  if (!draft) return;
+  if (state.sharedDraftDiscardingIds.has(Number(draft.conversation_id))) return;
+  if (!composerIsEmpty() || state.mediaUploadProgress.length) {
+    toast(t(state.mediaUploadProgress.length ? "upload.uploading" : "shared_draft.composer_busy"));
+    return;
+  }
+  restoreComposerSnapshot({ text: draft.text });
+  showComposerError("");
+  els.messageText.focus();
+}
+
+function clearDiscardedSharedDraft(conversationId, revision) {
+  // A newer revision may have arrived while the deletion was in flight.
+  const clear = (conversation) =>
+    Number(conversation?.id) === conversationId && conversation?.shared_draft?.revision === revision
+      ? { ...conversation, shared_draft: null }
+      : conversation;
+  state.currentConversation = clear(state.currentConversation);
+  state.conversations = state.conversations.map(clear);
+  const cached = state.threadCache.get(conversationId);
+  if (cached) state.threadCache.set(conversationId, { ...cached, conversation: clear(cached.conversation) });
+}
+
+async function discardSharedDraft() {
+  if (state.pendingConversationId) return;
+  const draft = currentSharedDraft();
+  if (!draft) return;
+  const conversationId = Number(draft.conversation_id);
+  if (state.sharedDraftDiscardingIds.has(conversationId)) return;
+  state.sharedDraftDiscardingIds.add(conversationId);
+  renderSharedDraft();
+  try {
+    await api(`/api/conversations/${conversationId}/draft/delete`, {
+      method: "POST",
+      body: JSON.stringify({ expected_revision: draft.revision }),
+    });
+    clearDiscardedSharedDraft(conversationId, draft.revision);
+    renderConversationsPreservingScroll();
+    toast(t("shared_draft.discarded"));
+  } catch (error) {
+    toast(error.message);
+    // Reconcile a replaced revision without clearing this account's composer.
+    pollForChanges({ force: true }).catch(() => {});
+  } finally {
+    state.sharedDraftDiscardingIds.delete(conversationId);
+    renderSharedDraft();
+  }
 }
 
 function composerDraftPreviewText(snapshot) {
@@ -7778,21 +7933,95 @@ function messageCanBeRetried(message) {
   );
 }
 
-function renderMessageEditHistory(message, open = false) {
+function renderMessageEditHistory(message) {
   const history = message.edit_history || [];
   if (!history.length) return "";
   const editedTitle = message.edited_at
     ? t("message.edited_at", { time: formatTime(message.edited_at) })
     : t("message.edited");
-  return `<details class="message-edit-history"${open ? " open" : ""}>
-    <summary title="${escapeHtml(editedTitle)}">${escapeHtml(t("message.edited"))}</summary>
-    <ol class="message-edit-versions" aria-label="${escapeHtml(t("message.previous_versions"))}">
-      ${history.map((version) => `<li>
+  return `<button class="message-edit-history" type="button" data-message-edit-history-id="${escapeHtml(message.id)}"
+    aria-haspopup="dialog" aria-controls="messageEditHistoryModal" title="${escapeHtml(editedTitle)}">${escapeHtml(t("message.edited"))}</button>`;
+}
+
+function renderMessageEditVersions(message) {
+  const versions = [...(message.edit_history || []), {
+    text: message.text, occurred_at: message.edited_at || message.occurred_at,
+  }];
+  return versions.map((version, index) => {
+    const label = index === versions.length - 1 ? t("message.current_version")
+      : index === 0 ? t("message.original_version") : t("message.version_number", { number: index + 1 });
+    const text = index === 0 ? escapeHtml(version.text) : messageTextDiff(versions[index - 1].text, version.text)
+      .map((segment) => {
+        const escaped = escapeHtml(segment.text);
+        if (segment.type === "insert") return `<ins title="${escapeHtml(t("message.added"))}">${escaped}</ins>`;
+        if (segment.type === "delete") return `<del title="${escapeHtml(t("message.removed"))}">${escaped}</del>`;
+        return escaped;
+      }).join("");
+    return `<li class="message-edit-version">
+      <header><h3>${escapeHtml(label)}</h3>
         <time datetime="${escapeHtml(version.occurred_at)}">${escapeHtml(formatTime(version.occurred_at))}</time>
-        <div class="message-edit-version-text">${escapeHtml(version.text)}</div>
-      </li>`).join("")}
-    </ol>
-  </details>`;
+      </header>
+      <div class="message-edit-version-text">${text}</div>
+    </li>`;
+  }).reverse().join("");
+}
+
+function renderMessageEditHistoryModal(messages = state.messages) {
+  if (!isModalOpen(els.messageEditHistoryModal)) return;
+  const message = messages.find((item) => String(item.id) === state.editHistoryMessageId);
+  if (state.editHistoryConversationId !== state.currentConversationId || !message?.edit_history?.length) {
+    closeMessageEditHistory();
+    return;
+  }
+  const html = renderMessageEditVersions(message);
+  if (els.messageEditHistoryBody.innerHTML !== html) els.messageEditHistoryBody.innerHTML = html;
+}
+
+function openMessageEditHistory(id) {
+  const message = messageById(id);
+  if (!els.messageEditHistoryModal || !message?.edit_history?.length) return;
+  closeReactionMenu();
+  blurActiveElementWithin(document);
+  state.editHistoryMessageId = String(message.id);
+  state.editHistoryConversationId = state.currentConversationId;
+  els.messageEditHistoryModal.classList.remove("hidden");
+  renderMessageEditHistoryModal();
+  els.messageEditHistoryBody.scrollTop = 0;
+  syncNativePullRefreshEnabled();
+  requestAnimationFrame(() => {
+    if (isModalOpen(els.messageEditHistoryModal)) els.messageEditHistoryClose.focus({ preventScroll: true });
+  });
+}
+
+function closeMessageEditHistory({ restoreFocus = false } = {}) {
+  if (!els.messageEditHistoryModal) return;
+  const messageId = state.editHistoryMessageId;
+  const sameConversation = state.editHistoryConversationId === state.currentConversationId;
+  blurActiveElementWithin(els.messageEditHistoryModal);
+  els.messageEditHistoryModal.classList.add("hidden");
+  els.messageEditHistoryBody.innerHTML = "";
+  state.editHistoryMessageId = null;
+  state.editHistoryConversationId = null;
+  syncNativePullRefreshEnabled();
+  if (restoreFocus && sameConversation) {
+    const trigger = [...els.messages.querySelectorAll("[data-message-edit-history-id]")]
+      .find((button) => button.dataset.messageEditHistoryId === messageId);
+    (trigger || els.messages).focus({ preventScroll: true });
+  }
+}
+
+function handleMessageEditHistoryKeydown(event) {
+  if (event.key === "Escape") {
+    event.preventDefault();
+    closeMessageEditHistory({ restoreFocus: true });
+  } else if (event.key === "Tab") {
+    const controls = [els.messageEditHistoryClose, els.messageEditHistoryBody, els.messageEditHistoryDone];
+    const index = controls.indexOf(document.activeElement);
+    if (index === -1 || (!event.shiftKey && index === controls.length - 1) || (event.shiftKey && index === 0)) {
+      event.preventDefault();
+      controls[event.shiftKey ? controls.length - 1 : 0].focus();
+    }
+  }
 }
 
 function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
@@ -7805,12 +8034,6 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
     Number(state.messageDomConversationId) === Number(state.currentConversationId)
       ? captureMessageMediaPlayback()
       : new Map();
-  const openEditHistories =
-    Number(state.messageDomConversationId) === Number(state.currentConversationId)
-      ? new Set([...els.messages.querySelectorAll(".message-edit-history[open]")].map(
-          (details) => details.closest(".message-row[data-message-id]")?.dataset.messageId,
-        ))
-      : new Set();
   state.messageDomConversationId = state.currentConversationId;
   const bottomStickToken = scrollMode === "bottom" ? beginMessageBottomStick() : null;
   if (scrollMode !== "bottom") cancelMessageBottomStick();
@@ -7828,6 +8051,7 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
   if (!visibleMessages.length) {
     els.messages.innerHTML = `<div class="empty-state">${escapeHtml(t("messages.empty"))}</div>`;
     commitRenderedInboundWatermark(messages);
+    renderMessageEditHistoryModal(messages);
     updateComposerOffset();
     watchMessageMediaForScrollMode(scrollMode, null, els.messages.scrollTop, bottomStickToken);
     return;
@@ -7932,7 +8156,7 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
                 <time>${escapeHtml(formatTime(message.occurred_at))}</time>
                 <span class="message-status ${escapeHtml(statusKind)}" title="${escapeHtml(statusDetail)}">${escapeHtml(statusLabel)}</span>
                 ${inlineActions}
-                ${renderMessageEditHistory(message, openEditHistories.has(messageId))}
+                ${renderMessageEditHistory(message)}
               </div>
             </div>
             ${reactions}
@@ -7941,6 +8165,7 @@ function renderMessages(messages, scrollMode = "bottom", scrollOptions = {}) {
       })
       .join("");
   commitRenderedInboundWatermark(messages);
+  renderMessageEditHistoryModal(messages);
   restoreMessageMediaPlayback(mediaPlayback);
   updateComposerOffset();
   if (shouldRestoreAnchor) {
@@ -8529,6 +8754,10 @@ function runHotkey(event) {
 }
 
 function handleGlobalKeydown(event) {
+  if (isModalOpen(els.messageEditHistoryModal)) {
+    handleMessageEditHistoryKeydown(event);
+    return;
+  }
   if (isSetupWizardOpen()) {
     if (event.key === "Tab") {
       trapSetupWizardFocus(event);
@@ -9063,6 +9292,7 @@ function isAnyModalOpen() {
     isModalOpen(els.statsModal) ||
     isModalOpen(els.contactNameModal) ||
     isModalOpen(els.groupMembersModal) ||
+    isModalOpen(els.messageEditHistoryModal) ||
     isModalOpen(els.scheduleModal) ||
     isModalOpen(els.faxModal)
   );
@@ -9605,6 +9835,9 @@ async function openConversation(id, options = {}) {
   const targetTerms = Array.isArray(options.searchTerms) ? options.searchTerms : [];
   const conversationId = Number(id);
   if (!conversationId) return;
+  if (conversationId !== Number(state.currentConversationId) && isModalOpen(els.messageEditHistoryModal)) {
+    closeMessageEditHistory();
+  }
   if (
     conversationId === Number(state.pendingConversationId) &&
     targetMessageId === state.pendingConversationTargetMessageId
@@ -11423,11 +11656,14 @@ function bindEvents() {
   els.composer.addEventListener("focusin", handleComposerFocusIn);
   els.composer.addEventListener("focusout", handleComposerFocusOut);
   els.mediaUrls.addEventListener("input", () => {
+    renderSharedDraft();
     keepComposerInputVisible();
     showComposerError("");
     saveAndRenderComposerDraftIfComposerBlurred();
   });
   els.mediaUrls.addEventListener("focus", keepComposerInputVisible);
+  els.sharedDraftUse?.addEventListener("click", useSharedDraft);
+  els.sharedDraftDiscard?.addEventListener("click", discardSharedDraft);
   els.fromNumber.addEventListener("change", () => selectFromNumber(els.fromNumber.value));
   els.recipientFromNumber?.addEventListener("change", () => selectFromNumber(els.recipientFromNumber.value));
   els.uploadButton?.addEventListener("pointerdown", startAttachPress);
@@ -11465,6 +11701,12 @@ function bindEvents() {
   els.messages.addEventListener("pause", renderPendingPassiveMessages, true);
   els.messages.addEventListener("ended", renderPendingPassiveMessages, true);
   els.messages.addEventListener("click", (event) => {
+    const editHistoryButton = event.target.closest("[data-message-edit-history-id]");
+    if (editHistoryButton) {
+      event.preventDefault();
+      openMessageEditHistory(editHistoryButton.dataset.messageEditHistoryId);
+      return;
+    }
     const reactionButton = event.target.closest(".message-reaction");
     if (reactionButton) {
       event.preventDefault();
@@ -11513,6 +11755,11 @@ function bindEvents() {
       }
       openReactionMenu(reactionTarget.row, reactionTarget.message);
     }
+  });
+  els.messageEditHistoryClose?.addEventListener("click", () => closeMessageEditHistory({ restoreFocus: true }));
+  els.messageEditHistoryDone?.addEventListener("click", () => closeMessageEditHistory({ restoreFocus: true }));
+  els.messageEditHistoryModal?.addEventListener("click", (event) => {
+    if (event.target === els.messageEditHistoryModal) closeMessageEditHistory({ restoreFocus: true });
   });
   els.reactionMenu?.addEventListener("click", (event) => {
     const button = event.target.closest("[data-reaction-action]");

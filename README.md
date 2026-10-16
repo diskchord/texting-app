@@ -35,7 +35,7 @@ Switchboard also supports Telnyx fax, vacation auto-replies, ntfy and Android no
 
 Create direct and group conversations from the same composer. Name a group, rename participants, and give each person a color so a busy thread stays readable.
 
-Incoming `Edited to “…”` notices update the original message when they clearly match a message from the same sender and recipients within 15 minutes. Click **Edited** to see previous versions and their timestamps. Existing notices are processed on startup, and ambiguous notices remain separate messages.
+Incoming `Edited to “…”` notices update the original message when they clearly match a message from the same sender and recipients within 15 minutes. Click **Edited** to open the edit history dialog, with timestamps and highlighted additions and removals for each revision. Existing notices are processed on startup, and ambiguous notices remain separate messages.
 
 Open **Members** to add or remove recipients. A membership change creates a linked conversation for the new audience instead of mutating the existing thread, so the original messages remain intact.
 
@@ -178,7 +178,9 @@ Keep TLS in front of a public deployment, protect `.env` and the data directory,
 
 ## APIs
 
-The versioned messaging API can send SMS/MMS through a configured identity and poll provider delivery state. A separate read-mostly assistant API can review unread context and maintain isolated triage state without messaging authority.
+The versioned messaging API can send SMS/MMS through a configured identity and poll provider delivery state. A separate read-mostly assistant API can review unread threads or page through full message history on request, maintain isolated triage state, and prepare shared text drafts without sending authority.
+
+Both APIs can save a persistent draft for an existing conversation. Every account that can view that thread sees the draft above the composer and can copy it into an empty composer or discard it for everyone. Drafting never sends or schedules a message. See [shared text drafts](docs/API.md#shared-text-drafts) for requests and revision checks.
 
 The two APIs use different bearer tokens and deliberately separate their scopes from browser sign-in. See the [complete API reference](docs/API.md) for configuration, request examples, response behavior, and endpoint limits.
 

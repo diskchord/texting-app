@@ -3,12 +3,14 @@ from __future__ import annotations
 import tempfile
 import unittest
 from contextlib import ExitStack
+from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
 from texting_app import config
 from texting_app.assistant_api import (
     get_conversation_context,
+    list_conversations,
     list_unread_conversations,
     list_unresolved_action_reviews,
     record_action_review,
@@ -137,6 +139,7 @@ class AssistantApiDataTests(unittest.TestCase):
 
         result = list_unread_conversations({})
 
+        self.assertEqual(result, list_conversations({}))
         self.assertFalse(result["has_more"])
         self.assertEqual(len(result["conversations"]), 1)
         summary = result["conversations"][0]
@@ -299,6 +302,262 @@ class AssistantApiDataTests(unittest.TestCase):
                     "state": "resolved",
                 }
             )
+
+    def test_all_scope_discovers_read_reviewed_and_outbound_only_conversations(self) -> None:
+        record_action_review(
+            {
+                "conversation_id": self.jane_conversation_id,
+                "through_message_id": self.jane_message_2,
+                "state": "presented",
+            }
+        )
+        conn = connect()
+        conn.execute(
+            "UPDATE conversations SET dealt_with_at = ?, is_archived = 0 WHERE id = ?",
+            ("2026-07-31T11:00:00-04:00", self.robert_conversation_id),
+        )
+        outbound_conversation = ensure_conversation(conn, ["+12075550000"], [SELF_NUMBER])
+        outbound_message = upsert_message(
+            conn,
+            conversation_id=outbound_conversation,
+            direction="outbound",
+            from_number=SELF_NUMBER,
+            to_numbers=["+12075550000"],
+            cc_numbers=[],
+            text="Checking in on an old conversation.",
+            occurred_at="2026-07-31T12:00:00-04:00",
+            status="sent",
+        )
+        conn.commit()
+        before_reviews = [tuple(row) for row in conn.execute("SELECT * FROM assistant_action_reviews")]
+        conn.close()
+        conversation_ids = [self.jane_conversation_id, self.robert_conversation_id, outbound_conversation]
+        before_markers = {item: self._conversation_markers(item) for item in conversation_ids}
+
+        self.assertEqual(list_conversations({})["conversations"], [])
+        self.assertEqual(list_unread_conversations({})["conversations"], [])
+        self.assertEqual(list_unread_conversations({"scope": ["all"]})["conversations"], [])
+        unread = list_conversations({"scope": ["unread"], "only_new_since_last_review": ["false"]})
+        self.assertEqual([item["conversation_id"] for item in unread["conversations"]], [self.jane_conversation_id])
+
+        result = list_conversations({"scope": ["all"]})
+        summaries = {item["conversation_id"]: item for item in result["conversations"]}
+        self.assertEqual(set(summaries), set(conversation_ids))
+        self.assertEqual(summaries[self.jane_conversation_id]["review"]["state"], "presented")
+        self.assertTrue(summaries[self.jane_conversation_id]["is_unread"])
+        for conversation_id, message_id in (
+            (self.robert_conversation_id, self.robert_message),
+            (outbound_conversation, outbound_message),
+        ):
+            with self.subTest(conversation_id=conversation_id):
+                summary = summaries[conversation_id]
+                self.assertFalse(summary["is_unread"])
+                self.assertEqual(summary["unread_count"], 0)
+                self.assertIsNone(summary["latest_unread_message_id"])
+                self.assertIsNone(summary["latest_unread_canonical_message_id"])
+                self.assertIsNone(summary["latest_unread_text"])
+                self.assertEqual(summary["latest_message_id"], message_id)
+                self.assertEqual(summary["latest_message_canonical_message_id"], message_id)
+        self.assertEqual(summaries[outbound_conversation]["latest_message_text"], "Checking in on an old conversation.")
+        self.assertEqual(summaries[outbound_conversation]["latest_message_direction"], "outbound")
+
+        new_only = list_conversations({"scope": ["all"], "only_new_since_last_review": ["true"]})
+        self.assertNotIn(self.jane_conversation_id, [item["conversation_id"] for item in new_only["conversations"]])
+        for conversation_id in conversation_ids:
+            get_conversation_context(conversation_id, {})
+        self.assertEqual({item: self._conversation_markers(item) for item in conversation_ids}, before_markers)
+        conn = connect()
+        self.assertEqual([tuple(row) for row in conn.execute("SELECT * FROM assistant_action_reviews")], before_reviews)
+        conn.close()
+
+    def test_scope_uses_its_latest_message_for_summary_and_ordering(self) -> None:
+        conn = connect()
+        outbound_id = upsert_message(
+            conn,
+            conversation_id=self.robert_conversation_id,
+            direction="outbound",
+            from_number=SELF_NUMBER,
+            to_numbers=[ROBERT_NUMBER],
+            cc_numbers=[],
+            text="A newer outbound message",
+            occurred_at="2026-07-31T12:00:00-04:00",
+        )
+        conn.commit()
+        conn.close()
+
+        unread = list_conversations({"scope": ["unread"], "include_hidden": ["true"]})["conversations"]
+        all_messages = list_conversations({"scope": ["all"], "include_hidden": ["true"]})["conversations"]
+        self.assertEqual([item["conversation_id"] for item in unread], [self.jane_conversation_id, self.robert_conversation_id])
+        self.assertEqual([item["conversation_id"] for item in all_messages], [self.robert_conversation_id, self.jane_conversation_id])
+        self.assertEqual(unread[1]["latest_message_id"], self.robert_message)
+        self.assertEqual(all_messages[0]["latest_message_id"], outbound_id)
+        self.assertEqual(all_messages[0]["latest_unread_message_id"], self.robert_message)
+
+    def test_all_scope_preserves_hidden_and_personal_number_filters(self) -> None:
+        conn = connect()
+        other_self = "+15551230002"
+        other_conversation = ensure_conversation(conn, [JANE_NUMBER], [other_self])
+        upsert_message(
+            conn,
+            conversation_id=other_conversation,
+            direction="outbound",
+            from_number=other_self,
+            to_numbers=[JANE_NUMBER],
+            cc_numbers=[],
+            text="From another personal number",
+            occurred_at="2026-07-31T12:00:00-04:00",
+        )
+        conn.commit()
+        conn.close()
+
+        for include_hidden, expected in (
+            ("false", {self.jane_conversation_id}),
+            ("true", {self.jane_conversation_id, self.robert_conversation_id}),
+        ):
+            with self.subTest(include_hidden=include_hidden):
+                result = list_conversations({"scope": ["all"], "include_hidden": [include_hidden], "personal_number": [SELF_NUMBER]})
+                self.assertEqual({item["conversation_id"] for item in result["conversations"]}, expected)
+        result = list_conversations({"scope": ["all"], "personal_number": [other_self]})
+        self.assertEqual([item["conversation_id"] for item in result["conversations"]], [other_conversation])
+
+    def test_conversation_cursor_reaches_more_than_one_hundred_with_ties_and_old_imports(self) -> None:
+        conn = connect()
+        base = datetime.fromisoformat("2026-08-01T12:00:00-04:00")
+        expected = [("2026-07-31T10:01:00-04:00", self.jane_message_2, self.jane_conversation_id)]
+        for index in range(105):
+            phone = f"+1207666{index:04d}"
+            conversation_id = ensure_conversation(conn, [phone], [SELF_NUMBER])
+            occurred_at = (base + timedelta(seconds=((index * 17) % 105) // 3)).isoformat()
+            message_id = upsert_message(
+                conn,
+                conversation_id=conversation_id,
+                direction="inbound",
+                from_number=phone,
+                to_numbers=[SELF_NUMBER],
+                cc_numbers=[],
+                text=f"History {index}",
+                occurred_at=occurred_at,
+            )
+            expected.append((occurred_at, message_id, conversation_id))
+        conn.commit()
+        conn.close()
+
+        for scope in ("all", "unread"):
+            with self.subTest(scope=scope):
+                query = {"scope": [scope], "limit": ["40"]}
+                seen = []
+                for _ in range(4):
+                    page = list_conversations(query)
+                    seen.extend(item["conversation_id"] for item in page["conversations"])
+                    if not page["has_more"]:
+                        self.assertIsNone(page["next_before"])
+                        self.assertIsNone(page["next_before_id"])
+                        break
+                    final_summary = page["conversations"][-1]
+                    self.assertEqual(page["next_before"], final_summary["latest_message_at"])
+                    self.assertEqual(page["next_before_id"], final_summary["latest_message_id"])
+                    query["before"] = [page["next_before"]]
+                    query["before_id"] = [str(page["next_before_id"])]
+                else:
+                    self.fail("Conversation pagination did not terminate")
+                self.assertEqual(seen, [item[2] for item in sorted(expected, reverse=True)])
+
+    def test_context_cursor_reaches_older_history_without_duplicate_or_edit_notice_messages(self) -> None:
+        conn = connect()
+        base = datetime.fromisoformat("2026-08-01T12:00:00-04:00")
+        expected = [("2026-07-31T10:00:00-04:00", self.jane_message_1), ("2026-07-31T10:01:00-04:00", self.jane_message_2)]
+        for index in range(105):
+            occurred_at = (base + timedelta(seconds=((index * 17) % 105) // 3)).isoformat()
+            message_id = upsert_message(
+                conn,
+                conversation_id=self.jane_conversation_id,
+                direction="inbound",
+                from_number=JANE_NUMBER,
+                to_numbers=[SELF_NUMBER],
+                cc_numbers=[],
+                text=f"Historical message {index}",
+                occurred_at=occurred_at,
+            )
+            expected.append((occurred_at, message_id))
+        edit_id = upsert_message(
+            conn,
+            conversation_id=self.jane_conversation_id,
+            direction="inbound",
+            from_number=JANE_NUMBER,
+            to_numbers=[SELF_NUMBER],
+            cc_numbers=[],
+            text="Edited message notice",
+            occurred_at="2026-08-02T12:00:00-04:00",
+        )
+        conn.execute("UPDATE messages SET edit_of_message_id = ? WHERE id = ?", (self.jane_message_2, edit_id))
+        conn.commit()
+        conn.close()
+
+        query = {"message_limit": ["40"]}
+        seen = []
+        for _ in range(4):
+            page = get_conversation_context(self.jane_conversation_id, query)
+            messages = page["messages"]
+            chronological = [(item["occurred_at"], item["id"]) for item in messages]
+            self.assertEqual(chronological, sorted(chronological))
+            seen.extend(item["id"] for item in reversed(messages))
+            if not page["has_more"]:
+                self.assertIsNone(page["next_before"])
+                self.assertIsNone(page["next_before_id"])
+                break
+            self.assertEqual(page["next_before"], messages[0]["occurred_at"])
+            self.assertEqual(page["next_before_id"], messages[0]["id"])
+            query["before"] = [page["next_before"]]
+            query["before_id"] = [str(page["next_before_id"])]
+        else:
+            self.fail("Context pagination did not terminate")
+        self.assertEqual(seen, [item[1] for item in sorted(expected, reverse=True)])
+        self.assertNotIn(edit_id, seen)
+
+    def test_history_queries_validate_scope_cursor_pairs_and_bounds(self) -> None:
+        with self.assertRaisesRegex(ValueError, "scope"):
+            list_conversations({"scope": ["everything"]})
+        for query in (
+            {"before": ["2026-08-01T12:00:00-04:00"]},
+            {"before_id": ["1"]},
+            {"before": ["not-a-timestamp"], "before_id": ["1"]},
+            {"before": ["2026-08-01T12:00:00"], "before_id": ["1"]},
+            {"before": ["2026-08-01T12:00:00-04:00"], "before_id": ["0"]},
+            {"before": ["2026-08-01T12:00:00-04:00"], "before_id": ["not-an-id"]},
+        ):
+            with self.subTest(query=query):
+                with self.assertRaisesRegex(ValueError, "before"):
+                    list_conversations(query)
+                with self.assertRaisesRegex(ValueError, "before"):
+                    get_conversation_context(self.jane_conversation_id, query)
+        for value in ("0", "201", "invalid"):
+            with self.subTest(value=value):
+                with self.assertRaisesRegex(ValueError, "limit"):
+                    list_conversations({"scope": ["all"], "limit": [value]})
+        for value in ("0", "101", "invalid"):
+            with self.subTest(message_limit=value):
+                with self.assertRaisesRegex(ValueError, "message_limit"):
+                    get_conversation_context(self.jane_conversation_id, {"message_limit": [value]})
+
+    def test_equivalent_cursor_timezone_offsets_return_the_same_history(self) -> None:
+        before_id = [str(self.jane_message_2)]
+        for before in (
+            "2026-07-31T10:01:00-04:00",
+            "2026-07-31T14:01:00Z",
+            "2026-07-31T16:01:00+02:00",
+        ):
+            with self.subTest(before=before):
+                conversations = list_conversations(
+                    {"scope": ["all"], "include_hidden": ["true"], "before": [before], "before_id": before_id}
+                )
+                self.assertEqual(
+                    [item["conversation_id"] for item in conversations["conversations"]],
+                    [self.robert_conversation_id],
+                )
+                context = get_conversation_context(
+                    self.jane_conversation_id, {"before": [before], "before_id": before_id}
+                )
+                self.assertEqual([item["id"] for item in context["messages"]], [self.jane_message_1])
 
     def _conversation_markers(self, conversation_id: int) -> tuple[str | None, str | None, int]:
         conn = connect()

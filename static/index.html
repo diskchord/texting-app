@@ -32,7 +32,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/static/styles.css?v=message-edit-history-1" />
+    <link rel="stylesheet" href="/static/styles.css?v=shared-text-drafts-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -153,6 +153,18 @@
         <section class="messages" id="messages" tabindex="0" aria-label="Messages" data-i18n-aria-label="messages.aria"></section>
 
         <footer class="composer">
+          <section class="shared-draft hidden" id="sharedDraft" aria-labelledby="sharedDraftTitle">
+            <div class="shared-draft-heading">
+              <strong id="sharedDraftTitle">Shared draft</strong>
+              <div class="shared-draft-actions">
+                <button type="button" id="sharedDraftUse" aria-describedby="sharedDraftHint">Use draft</button>
+                <button type="button" id="sharedDraftDiscard">Discard</button>
+              </div>
+            </div>
+            <div class="shared-draft-text" id="sharedDraftText" tabindex="0"></div>
+            <p class="shared-draft-notice" id="sharedDraftNotice"></p>
+            <p class="shared-draft-hint hidden" id="sharedDraftHint"></p>
+          </section>
           <div class="composer-input-row">
             <div class="composer-text-wrap">
               <textarea id="messageText" placeholder="Message" rows="2" data-i18n-placeholder="composer.message"></textarea>
@@ -303,6 +315,22 @@
         </footer>
       </section>
     </div>
+    <div class="contact-name-modal message-edit-modal hidden" id="messageEditHistoryModal" role="dialog" aria-modal="true" aria-labelledby="messageEditHistoryTitle" aria-describedby="messageEditHistoryHint" tabindex="-1">
+      <section class="contact-name-card group-members-card message-edit-card">
+        <header class="contact-name-header">
+          <h2 id="messageEditHistoryTitle" data-i18n="message.edit_history">Message edit history</h2>
+          <button class="icon-button" id="messageEditHistoryClose" type="button" aria-label="Close" data-i18n-aria-label="group.close">×</button>
+        </header>
+        <div class="message-edit-content">
+          <p class="message-edit-hint" id="messageEditHistoryHint" data-i18n="message.changes_from_previous">Changes from the previous version</p>
+          <p class="message-edit-legend"><ins data-i18n="message.added">Added</ins><del data-i18n="message.removed">Removed</del></p>
+          <ol class="message-edit-versions" id="messageEditHistoryBody" tabindex="0" aria-label="Message edit history" data-i18n-aria-label="message.edit_history"></ol>
+        </div>
+        <footer class="contact-name-footer">
+          <button class="small-button done-button" id="messageEditHistoryDone" type="button" data-i18n="group.close">Close</button>
+        </footer>
+      </section>
+    </div>
     <div class="schedule-modal hidden" id="scheduleModal" role="dialog" aria-modal="true" aria-label="Schedule send" tabindex="-1" data-i18n-aria-label="schedule.title">
       <form class="schedule-card" id="scheduleForm">
         <header class="schedule-header">
@@ -431,6 +459,6 @@
       <button class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="Next image" data-i18n-aria-label="lightbox.next">›</button>
     </div>
     <div class="reaction-menu hidden" id="reactionMenu" role="menu" aria-label="Message reactions" data-i18n-aria-label="message.react"></div>
-    <script src="/static/app.js?v=message-edit-history-1" type="module"></script>
+    <script src="/static/app.js?v=shared-text-drafts-1" type="module"></script>
   </body>
 </html>

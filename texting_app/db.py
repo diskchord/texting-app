@@ -117,6 +117,14 @@ CREATE TABLE IF NOT EXISTS conversation_participants (
   PRIMARY KEY(conversation_id, phone_number)
 );
 
+CREATE TABLE IF NOT EXISTS conversation_drafts (
+  conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+  text TEXT NOT NULL,
+  revision TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS limited_user_participant_colors (
   limited_user_id INTEGER NOT NULL REFERENCES limited_users(id) ON DELETE CASCADE,
   conversation_id INTEGER NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
@@ -370,6 +378,17 @@ def init_db(conn: sqlite3.Connection) -> None:
 
 
 def migrate_schema(conn: sqlite3.Connection) -> None:
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS conversation_drafts (
+          conversation_id INTEGER PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE,
+          text TEXT NOT NULL,
+          revision TEXT NOT NULL,
+          created_at TEXT NOT NULL,
+          updated_at TEXT NOT NULL
+        )
+        """
+    )
     message_columns = {row["name"] for row in conn.execute("PRAGMA table_info(messages)")}
     for name, definition in {
         "original_text": "TEXT",

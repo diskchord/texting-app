@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Any
 
 from .db import connect, from_json
+from .drafts import get_draft
 from .message_edits import edit_history_for_messages
 from .phone import display_phone, normalize_phone
 from .timeutil import EASTERN, now_est
@@ -71,6 +72,24 @@ def _query_int(
     if value < minimum or value > maximum:
         raise ValueError(f"{name} must be between {minimum} and {maximum}.")
     return value
+
+
+def _query_before(query: dict[str, list[str]]) -> tuple[str, int] | None:
+    before = _query_value(query, "before", "").strip()
+    before_id = _query_value(query, "before_id", "").strip()
+    if not before and not before_id:
+        return None
+    if not before or not before_id:
+        raise ValueError("before and before_id must be provided together.")
+    try:
+        parsed = datetime.fromisoformat(before.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise ValueError("before must be an ISO 8601 timestamp with a timezone offset.") from exc
+    if parsed.tzinfo is None:
+        raise ValueError("before must include a timezone offset.")
+    # Message timestamps use Eastern ISO strings. Normalize equivalent offsets
+    # before comparing those strings so a UTC cursor cannot repeat a page.
+    return parsed.astimezone(EASTERN).isoformat(), _query_int(query, "before_id", 1, maximum=2**63 - 1)
 
 
 def _preferred_contacts(conn, phones: list[str]) -> dict[str, dict]:
@@ -170,17 +189,21 @@ def _review_dict(row) -> dict | None:
     }
 
 
-def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
+def _conversation_summaries(conn, query: dict[str, list[str]], *, unread_only: bool) -> dict:
     limit = _query_int(query, "limit", 50, maximum=200)
     include_hidden = _query_bool(query, "include_hidden", False)
-    only_new = _query_bool(query, "only_new_since_last_review", True)
+    only_new = _query_bool(query, "only_new_since_last_review", unread_only)
+    before = _query_before(query)
     raw_personal_number = _query_value(query, "personal_number", "").strip()
     personal_number = normalize_phone(raw_personal_number)
     if raw_personal_number and not personal_number:
         raise ValueError("personal_number must be a valid phone number.")
 
-    clauses = [UNREAD_CONVERSATION_CLAUSE]
+    clauses = [UNREAD_CONVERSATION_CLAUSE] if unread_only else ["1 = 1"]
     params: list[Any] = []
+    if before:
+        clauses.append("(trigger.occurred_at < ? OR (trigger.occurred_at = ? AND trigger.id < ?))")
+        params.extend((before[0], before[0], before[1]))
     if not include_hidden:
         clauses.append("COALESCE(c.is_archived, 0) = 0")
     if personal_number:
@@ -216,15 +239,23 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
         )
         params.append(now_est())
 
+    # Triage follows the latest unread event; history follows the latest event
+    # of either direction, including threads already read or reviewed.
+    trigger_clause = UNREAD_MESSAGE_CLAUSE if unread_only else "1 = 1"
     rows = conn.execute(
         f"""
         SELECT c.id AS conversation_id,
           c.title,
           c.kind,
           c.is_archived,
-          trigger.id AS latest_unread_message_id,
-          COALESCE(trigger.edit_of_message_id, trigger.id) AS latest_unread_canonical_message_id,
-          COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = trigger.edit_of_message_id), trigger.text) AS latest_unread_text,
+          {UNREAD_CONVERSATION_CLAUSE} AS is_unread,
+          trigger.id AS latest_message_id,
+          COALESCE(trigger.edit_of_message_id, trigger.id) AS latest_message_canonical_message_id,
+          COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = trigger.edit_of_message_id), trigger.text) AS latest_message_text,
+          trigger.direction AS latest_message_direction,
+          unread_trigger.id AS latest_unread_message_id,
+          COALESCE(unread_trigger.edit_of_message_id, unread_trigger.id) AS latest_unread_canonical_message_id,
+          COALESCE((SELECT edited.text FROM messages edited WHERE edited.id = unread_trigger.edit_of_message_id), unread_trigger.text) AS latest_unread_text,
           trigger.occurred_at AS latest_message_at,
           (
             SELECT COUNT(DISTINCT COALESCE(um.edit_of_message_id, um.id)) FROM messages um
@@ -233,12 +264,12 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
           EXISTS (
             SELECT 1 FROM messages um
             JOIN attachments a ON a.message_id = um.id
-            WHERE um.conversation_id = c.id AND {UNREAD_MESSAGE_CLAUSE}
+            WHERE um.conversation_id = c.id AND {trigger_clause}
           ) AS has_media,
           EXISTS (
             SELECT 1 FROM messages um
             WHERE um.conversation_id = c.id
-              AND {UNREAD_MESSAGE_CLAUSE}
+              AND {trigger_clause}
               AND lower(um.message_type) = 'voicemail'
           ) AS has_voicemail,
           EXISTS (
@@ -255,6 +286,12 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
           ar.analysis_version
         FROM conversations c
         JOIN messages trigger ON trigger.id = (
+          SELECT um.id FROM messages um
+          WHERE um.conversation_id = c.id AND {trigger_clause}
+          ORDER BY um.occurred_at DESC, um.id DESC
+          LIMIT 1
+        )
+        LEFT JOIN messages unread_trigger ON unread_trigger.id = (
           SELECT um.id FROM messages um
           WHERE um.conversation_id = c.id AND {UNREAD_MESSAGE_CLAUSE}
           ORDER BY um.occurred_at DESC, um.id DESC
@@ -293,6 +330,10 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
                     for participant in participants
                     if participant["role"] == "self"
                 ],
+                "latest_message_id": row["latest_message_id"],
+                "latest_message_canonical_message_id": row["latest_message_canonical_message_id"],
+                "latest_message_text": row["latest_message_text"],
+                "latest_message_direction": row["latest_message_direction"],
                 "latest_unread_message_id": row["latest_unread_message_id"],
                 "latest_unread_canonical_message_id": row["latest_unread_canonical_message_id"],
                 "latest_unread_text": row["latest_unread_text"],
@@ -302,15 +343,29 @@ def _unread_summaries(conn, query: dict[str, list[str]]) -> dict:
                 "has_voicemail": bool(row["has_voicemail"]),
                 "pending_scheduled_message": bool(row["pending_scheduled_message"]),
                 "is_hidden": bool(row["is_archived"]),
+                "is_unread": bool(row["is_unread"]),
                 "review": _review_dict(row),
             }
         )
-    return {"conversations": conversations, "has_more": has_more}
+    return {
+        "conversations": conversations,
+        "has_more": has_more,
+        "next_before": rows[-1]["latest_message_at"] if has_more else None,
+        "next_before_id": rows[-1]["latest_message_id"] if has_more else None,
+    }
+
+
+def list_conversations(query: dict[str, list[str]]) -> dict:
+    scope = _query_value(query, "scope", "unread").strip().lower()
+    if scope not in {"unread", "all"}:
+        raise ValueError("scope must be unread or all.")
+    with closing(connect()) as conn:
+        return _conversation_summaries(conn, query, unread_only=scope == "unread")
 
 
 def list_unread_conversations(query: dict[str, list[str]]) -> dict:
     with closing(connect()) as conn:
-        return _unread_summaries(conn, query)
+        return _conversation_summaries(conn, query, unread_only=True)
 
 
 def _contact_details(conn, participants: list[dict]) -> list[dict]:
@@ -378,6 +433,12 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
     if conversation_id <= 0:
         raise ValueError("conversation_id must be a positive integer.")
     message_limit = _query_int(query, "message_limit", 20, maximum=100)
+    before = _query_before(query)
+    message_clauses = ["m.conversation_id = ?", "m.edit_of_message_id IS NULL"]
+    message_params: list[Any] = [conversation_id]
+    if before:
+        message_clauses.append("(m.occurred_at < ? OR (m.occurred_at = ? AND m.id < ?))")
+        message_params.extend((before[0], before[0], before[1]))
     with closing(connect()) as conn:
         conversation = conn.execute(
             """
@@ -393,7 +454,7 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
         participants = _participant_rows(conn, [conversation_id]).get(conversation_id, [])
         detailed_participants = _contact_details(conn, participants)
         message_rows = conn.execute(
-            """
+            f"""
             SELECT m.id, m.conversation_id, m.direction, m.from_number, m.to_numbers, m.cc_numbers,
               m.text, m.message_type, m.status, m.occurred_at, m.source, m.edited_at,
               COALESCE(m.edited_at, m.occurred_at) AS last_activity_at,
@@ -403,11 +464,11 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
                 ORDER BY edit.occurred_at DESC, edit.id DESC LIMIT 1
               ), m.id) AS read_through_message_id
             FROM messages m
-            WHERE m.conversation_id = ? AND m.edit_of_message_id IS NULL
+            WHERE {' AND '.join(message_clauses)}
             ORDER BY m.occurred_at DESC, m.id DESC
             LIMIT ?
             """,
-            (conversation_id, message_limit + 1),
+            (*message_params, message_limit + 1),
         ).fetchall()
         has_more = len(message_rows) > message_limit
         message_rows = list(reversed(message_rows[:message_limit]))
@@ -499,9 +560,12 @@ def get_conversation_context(conversation_id: int, query: dict[str, list[str]]) 
                 "is_unread": bool(unread),
                 "last_message_at": conversation["last_message_at"],
                 "participants": detailed_participants,
+                "shared_draft": get_draft(conn, conversation_id),
             },
             "messages": messages,
             "has_more": has_more,
+            "next_before": message_rows[0]["occurred_at"] if has_more else None,
+            "next_before_id": message_rows[0]["id"] if has_more else None,
             "pending_scheduled_messages": pending_scheduled_messages,
         }
 

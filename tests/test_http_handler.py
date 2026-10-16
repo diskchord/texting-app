@@ -320,6 +320,12 @@ class AssistantProgrammaticApiTests(unittest.TestCase):
                 return_value={"conversations": [], "has_more": False},
             )
         )
+        self.conversations_mock = self.stack.enter_context(
+            patch(
+                "texting_app.server.list_assistant_conversations",
+                return_value={"conversations": [], "has_more": False, "next_before": None, "next_before_id": None},
+            )
+        )
         self.context_mock = self.stack.enter_context(
             patch(
                 "texting_app.server.get_assistant_conversation_context",
@@ -389,7 +395,7 @@ class AssistantProgrammaticApiTests(unittest.TestCase):
             self.assertIn("assistant Bearer token", payload["error"])
         self.unresolved_mock.assert_not_called()
 
-    def test_review_route_is_the_only_assistant_write(self) -> None:
+    def test_review_route_does_not_grant_assistant_send_authority(self) -> None:
         body = {
             "conversation_id": 7,
             "through_message_id": 42,
@@ -413,6 +419,54 @@ class AssistantProgrammaticApiTests(unittest.TestCase):
         )
         self.assertEqual(response.status, 401)
         self.send_mock.assert_not_called()
+
+    def test_conversation_history_route_authenticates_and_forwards_filters_and_cursor(self) -> None:
+        path = (
+            "/api/assistant/v1/conversations?scope=all&limit=40"
+            "&include_hidden=true&personal_number=%2B15551230001"
+            "&only_new_since_last_review=false"
+            "&before=2026-08-01T12%3A00%3A00-04%3A00&before_id=42"
+        )
+        for token in ("", "wrong-token", "messaging-token"):
+            with self.subTest(token=token):
+                response, _ = self.request("GET", path, token=token)
+                self.assertEqual(response.status, 401)
+        self.conversations_mock.assert_not_called()
+
+        response, payload = self.request("GET", path, token="assistant-token")
+        self.assertEqual(response.status, 200)
+        self.assertIsNone(payload["next_before"])
+        self.conversations_mock.assert_called_once_with(
+            {
+                "scope": ["all"],
+                "limit": ["40"],
+                "include_hidden": ["true"],
+                "personal_number": ["+15551230001"],
+                "only_new_since_last_review": ["false"],
+                "before": ["2026-08-01T12:00:00-04:00"],
+                "before_id": ["42"],
+            }
+        )
+        self.list_mock.assert_not_called()
+
+    def test_history_context_route_forwards_cursor_and_validation_errors(self) -> None:
+        response, _ = self.request(
+            "GET",
+            "/api/assistant/v1/conversations/7/context?message_limit=40"
+            "&before=2026-08-01T12%3A00%3A00-04%3A00&before_id=42",
+            token="assistant-token",
+        )
+        self.assertEqual(response.status, 200)
+        self.context_mock.assert_called_once_with(
+            7,
+            {"message_limit": ["40"], "before": ["2026-08-01T12:00:00-04:00"], "before_id": ["42"]},
+        )
+        self.conversations_mock.side_effect = ValueError("scope must be unread or all.")
+        response, payload = self.request(
+            "GET", "/api/assistant/v1/conversations?scope=invalid", token="assistant-token"
+        )
+        self.assertEqual(response.status, 400)
+        self.assertIn("scope", payload["error"])
 
     def test_reusing_the_messaging_token_disables_both_programmatic_scopes(self) -> None:
         with patch("texting_app.server.config.ASSISTANT_API_TOKEN", "messaging-token"):

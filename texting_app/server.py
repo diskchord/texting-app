@@ -26,6 +26,7 @@ from . import auth
 from . import config
 from .assistant_api import (
     get_conversation_context as get_assistant_conversation_context,
+    list_conversations as list_assistant_conversations,
     list_unread_conversations as list_assistant_unread_conversations,
     list_unresolved_action_reviews,
     record_action_review,
@@ -41,6 +42,14 @@ from .contacts import ContactsError, active_provider, configured_providers, impo
 from .contacts import save_contact_name as save_synced_contact_name
 from .contacts import start_autosync, sync_contacts
 from .db import connect, conversation_key, ensure_conversation, from_json, init_db, self_numbers
+from .drafts import (
+    DraftConflictError,
+    delete_draft,
+    draft_refresh_token,
+    drafts_for_conversations,
+    get_draft,
+    save_draft,
+)
 from .fastmail import FastmailError
 from .google_contacts import GoogleContactsError
 from .http_utils import file_etag, maybe_gzip, parse_byte_range
@@ -765,6 +774,34 @@ def _conversation_accessible(conn, conversation_id: int, phone_number: str | Non
 def _require_conversation_access(conn, conversation_id: int, phone_number: str | None) -> None:
     if not _conversation_accessible(conn, conversation_id, phone_number):
         raise LookupError("Conversation not found.")
+
+
+def get_shared_draft(conversation_id: int, assigned_phone: str | None = None) -> dict:
+    with closing(connect()) as conn:
+        _require_conversation_access(conn, conversation_id, assigned_phone)
+        return {"draft": get_draft(conn, conversation_id)}
+
+
+def save_shared_draft(
+    conversation_id: int, payload: dict, assigned_phone: str | None = None
+) -> dict:
+    with closing(connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_conversation_access(conn, conversation_id, assigned_phone)
+        draft = save_draft(conn, conversation_id, payload)
+        conn.commit()
+        return {"draft": draft}
+
+
+def delete_shared_draft(
+    conversation_id: int, payload: dict, assigned_phone: str | None = None
+) -> dict:
+    with closing(connect()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_conversation_access(conn, conversation_id, assigned_phone)
+        delete_draft(conn, conversation_id, payload)
+        conn.commit()
+        return {"draft": None}
 
 
 def _scheduled_messages_for_conversation(
@@ -1708,6 +1745,7 @@ def _list_conversations(
         if assigned_phone and limited_user_id
         else {}
     )
+    shared_drafts = drafts_for_conversations(conn, (row["id"] for row in rows))
     conversations = []
     for row in rows:
         direct_search_match = bool(row["search_name_rank"]) if search_terms else False
@@ -1722,6 +1760,7 @@ def _list_conversations(
             else None,
             limited_titles.get(int(row["id"])),
         )
+        item["shared_draft"] = shared_drafts.get(int(row["id"]))
         if search_terms and not direct_search_match:
             item["search_match"] = _conversation_message_search_match(
                 conn, row["id"], search_terms, assigned_phone
@@ -2050,6 +2089,7 @@ def _refresh_tokens(
         ),
         "conversation": "",
     }
+    tokens["list"] += "|" + draft_refresh_token(conn, assigned_phone)
     if conversation_id:
         _require_conversation_access(conn, conversation_id, assigned_phone)
         if assigned_phone:
@@ -2158,6 +2198,8 @@ def _refresh_tokens(
                     "scheduled_for",
                 )
             )
+            draft = get_draft(conn, conversation_id)
+            tokens["conversation"] += "|" + (draft["revision"] if draft else "")
     return tokens
 
 
@@ -2426,6 +2468,7 @@ def _get_messages(
     conversation["custom_title"] = custom_title
     conversation["title"] = custom_title or _conversation_title_from_participants(participants)
     conversation["participants"] = participants
+    conversation["shared_draft"] = get_draft(conn, conversation_id)
     conversation["branched_from"] = _conversation_reference(
         conn,
         conversation.get("branched_from_conversation_id"),
@@ -5492,6 +5535,8 @@ class TextingHandler(BaseHTTPRequestHandler):
                         self._limited_user_id(),
                     )
                 )
+            elif path == "/api/assistant/v1/conversations":
+                self._send_json(list_assistant_conversations(query))
             elif path == "/api/assistant/v1/unread-conversations":
                 self._send_json(list_assistant_unread_conversations(query))
             elif match := re.fullmatch(r"/api/assistant/v1/conversations/(\d+)/context", path):
@@ -5500,6 +5545,13 @@ class TextingHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/assistant/v1/action-reviews/unresolved":
                 self._send_json(list_unresolved_action_reviews(query))
+            elif match := re.fullmatch(r"/api/(?:assistant/v1/|v1/)?conversations/(\d+)/draft", path):
+                self._send_json(
+                    get_shared_draft(
+                        int(match.group(1)),
+                        self._assigned_phone() if path.startswith("/api/conversations/") else None,
+                    )
+                )
             elif match := re.fullmatch(r"/api/v1/messages/(\d+)", path):
                 self._send_json({"message": api_message_receipt(int(match.group(1)))})
             elif path == "/api/conversations/match":
@@ -5630,6 +5682,22 @@ class TextingHandler(BaseHTTPRequestHandler):
                 )
             elif path == "/api/assistant/v1/action-reviews":
                 self._send_json(record_action_review(self._read_json()))
+            elif match := re.fullmatch(r"/api/(?:assistant/v1/|v1/)?conversations/(\d+)/draft", path):
+                self._send_json(
+                    save_shared_draft(
+                        int(match.group(1)),
+                        self._read_json(),
+                        self._assigned_phone() if path.startswith("/api/conversations/") else None,
+                    )
+                )
+            elif match := re.fullmatch(r"/api/(?:assistant/v1/|v1/)?conversations/(\d+)/draft/delete", path):
+                self._send_json(
+                    delete_shared_draft(
+                        int(match.group(1)),
+                        self._read_json(),
+                        self._assigned_phone() if path.startswith("/api/conversations/") else None,
+                    )
+                )
             elif path == "/api/fax/send":
                 self._send_json(
                     send_api_fax(
@@ -5789,6 +5857,8 @@ class TextingHandler(BaseHTTPRequestHandler):
                 self._send_xml('<?xml version="1.0" encoding="UTF-8"?><Response><Hangup /></Response>')
             else:
                 self._send_json({"error": "Not found"}, HTTPStatus.NOT_FOUND)
+        except DraftConflictError as exc:
+            self._send_json({"error": str(exc), "draft": exc.draft}, HTTPStatus.CONFLICT)
         except (
             ValueError,
             SettingsError,

@@ -5,11 +5,46 @@ const fs = require("node:fs");
 const vm = require("node:vm");
 const sources = JSON.parse(fs.readFileSync(0, "utf8"));
 const noop = () => {};
+const document = { activeElement: null };
+function element({ hidden = false, dataset = {} } = {}) {
+  const classes = new Set(hidden ? ["hidden"] : []);
+  return {
+    innerHTML: "", dataset,
+    classList: {
+      add: (name) => classes.add(name),
+      remove: (name) => classes.delete(name),
+      contains: (name) => classes.has(name),
+    },
+    focus() { document.activeElement = this; },
+    blur() { if (document.activeElement === this) document.activeElement = null; },
+    contains(target) { return target === this || (this.children || []).includes(target); },
+  };
+}
+const trigger = element({ dataset: { messageEditHistoryId: "1" } });
 const els = {
-  messages: { innerHTML: "", scrollTop: 0, querySelectorAll() { return []; } },
+  messages: {
+    ...element(), scrollTop: 0,
+    querySelectorAll(selector) {
+      if (selector === "[data-message-edit-history-id]") return [trigger];
+      return [];
+    },
+  },
+  messageEditHistoryModal: element({ hidden: true }),
+  messageEditHistoryBody: element(),
+  messageEditHistoryClose: element(),
+  messageEditHistoryDone: element(),
 };
+els.messageEditHistoryModal.children = [els.messageEditHistoryClose, els.messageEditHistoryBody, els.messageEditHistoryDone];
 const context = vm.createContext({
   els,
+  document,
+  requestAnimationFrame: (callback) => callback(),
+  isModalOpen: (modal) => Boolean(modal && !modal.classList.contains("hidden")),
+  blurActiveElementWithin: (container) => {
+    if (container === document || container.contains(document.activeElement)) document.activeElement?.blur();
+  },
+  syncNativePullRefreshEnabled: noop,
+  closeReactionMenu: noop,
   invalidateMessageLayoutCorrections: noop,
   finishThreadLoadingState: noop,
   captureMessageMediaPlayback: () => new Map(),
@@ -35,11 +70,12 @@ const context = vm.createContext({
   limitedAssignmentsForRecord: () => [],
   formatTime: (value) => `Time: ${value}`,
   formatDay: (value) => value.slice(0, 10),
-  messageById: (id) => ({ id }),
 });
 vm.runInContext(
-  [sources.state, sources.translations, sources.reactions, ...sources.functions].join("\n\n") +
+  [sources.state, sources.translations, sources.reactions, sources.diff, ...sources.functions].join("\n\n") +
     "\nglobalThis.app = { state, renderMessages, renderMessageEditHistory, messagesWithInlineReactions, " +
+    "renderMessageEditVersions, renderMessageEditHistoryModal, openMessageEditHistory, " +
+    "closeMessageEditHistory, handleMessageEditHistoryKeydown, " +
     "reactionTargetFromEvent, mergeRefreshedThreadPayload, newMessageItemCount, " +
     "commitRenderedInboundWatermark, refreshedMessagesQuery, messageChronologyKey };",
   context,
@@ -59,55 +95,167 @@ const edited = {
   edit_history: [{ text: original.text, occurred_at: originalTime }],
 };
 const following = { ...original, id: 2, text: "Thanks!", occurred_at: "2026-09-17T16:26:00-04:00" };
+function renderThread(messages) {
+  app.state.messages = messages;
+  app.renderMessages(messages, "preserve");
+}
+function dialogIsOpen() {
+  return !els.messageEditHistoryModal.classList.contains("hidden");
+}
+function versionItems(message) {
+  return [...app.renderMessageEditVersions(message).matchAll(/<li\b[^>]*>([\s\S]*?)<\/li>/g)]
+    .map((match) => match[1]);
+}
+function expectChange(html, removed, added) {
+  assert.match(html, new RegExp(`<del\\b[^>]*>${removed}</del>`));
+  assert.match(html, new RegExp(`<ins\\b[^>]*>${added}</ins>`));
+}
+function keydown(key, shiftKey = false) {
+  let prevented = false;
+  app.handleMessageEditHistoryKeydown({ key, shiftKey, preventDefault() { prevented = true; }, stopPropagation: noop });
+  return prevented;
+}
 
 const scenarios = {
   render_history() {
-    app.renderMessages([original], "preserve");
+    renderThread([original]);
     assert.ok(!els.messages.innerHTML.includes("<details"));
-    app.renderMessages([edited], "preserve");
+    assert.ok(!els.messages.innerHTML.includes("data-message-edit-history-id"));
+    renderThread([edited]);
     const html = els.messages.innerHTML;
     assert.equal((html.match(/<article /g) || []).length, 1);
     assert.ok(html.includes(`<div class="message-text">${edited.text}</div>`));
-    assert.ok(html.includes(`<div class="message-edit-version-text">${original.text}</div>`));
-    assert.ok(html.includes('aria-label="Previous versions"'));
-    assert.ok(html.includes('>Edited</summary>'));
-    assert.ok(html.includes(`datetime="${originalTime}"`));
+    assert.ok(!html.includes(original.text), "The old text must appear only in the dialog");
+    assert.ok(!html.includes("<details"));
+    assert.ok(!html.includes("<ins") && !html.includes("<del"), "The bubble shows the clean current text");
+    assert.ok(html.includes('data-message-edit-history-id="1"'));
+    assert.ok(html.includes('aria-haspopup="dialog"'));
+    assert.ok(html.includes('>Edited</button>'));
     assert.ok(html.includes(`title="Edited Time: ${revisionTime}"`));
-    assert.ok(!html.includes('<details class="message-edit-history" open>'));
-    const hostile = {
-      ...edited, edit_history: [
-        { text: '<script>alert("old")</script>\nsecond line', occurred_at: '" onfocus="bad' },
-        { text: "Another & older version", occurred_at: originalTime },
-      ],
-    };
-    const history = app.renderMessageEditHistory(hostile);
-    assert.ok(!history.includes("<script>"));
-    assert.ok(history.includes("&lt;script&gt;"));
-    assert.ok(history.includes('datetime="&quot; onfocus=&quot;bad"'));
-    assert.ok(history.indexOf("&lt;script&gt;") < history.indexOf("Another &amp; older version"));
     for (const [language, label] of [["en", "Edited"], ["es", "Editado"], ["fr", "Modifié"]]) {
       app.state.language = language;
-      assert.ok(app.renderMessageEditHistory(edited).includes(`>${label}</summary>`));
+      assert.ok(app.renderMessageEditHistory(edited).includes(`>${label}</button>`));
     }
   },
 
-  preserve_disclosure() {
-    app.state.messageDomConversationId = 7;
-    els.messages.querySelectorAll = (selector) => selector === ".message-edit-history[open]"
-      ? [{ closest: () => ({ dataset: { messageId: "1" } }) }] : [];
-    app.renderMessages([edited], "preserve");
-    assert.ok(els.messages.innerHTML.includes('<details class="message-edit-history" open>'));
+  version_diffs() {
+    const versions = versionItems(edited);
+    assert.equal(versions.length, 2, "Both the current version and original belong in the dialog");
+    assert.ok(versions[0].includes(`datetime="${revisionTime}"`));
+    assert.ok(versions[0].includes("Current"));
+    expectChange(versions[0], "on", "in");
+    assert.ok(versions[1].includes(`datetime="${originalTime}"`));
+    assert.ok(versions[1].includes(original.text));
+    assert.ok(!versions[1].includes("<ins") && !versions[1].includes("<del"));
+
+    const revertedTime = "2026-09-17T16:31:00-04:00";
+    const reverted = {
+      ...edited, text: original.text, edited_at: revertedTime,
+      edit_history: [...edited.edit_history, { text: edited.text, occurred_at: revisionTime }],
+    };
+    const revertedVersions = versionItems(reverted);
+    assert.equal(revertedVersions.length, 3);
+    assert.ok(revertedVersions[0].includes(`datetime="${revertedTime}"`));
+    assert.ok(revertedVersions[1].includes(`datetime="${revisionTime}"`));
+    assert.ok(revertedVersions[2].includes(`datetime="${originalTime}"`));
+    expectChange(revertedVersions[0], "in", "on");
+    expectChange(revertedVersions[1], "on", "in");
+    assert.ok(revertedVersions[2].includes(original.text));
+    assert.ok(!revertedVersions[2].includes("<ins") && !revertedVersions[2].includes("<del"));
+  },
+
+  safe_history() {
+    const hostile = {
+      ...edited, text: '<img src=x onerror="bad"> & current', edited_at: '" onclick="bad', edit_history: [
+        { text: '<script>alert("old")</script>\nsecond line & first', occurred_at: '" onfocus="bad' },
+      ],
+    };
+    const history = app.renderMessageEditVersions(hostile);
+    assert.ok(!history.includes("<script>") && !history.includes("<img"));
+    assert.ok(history.includes("&lt;script&gt;"));
+    assert.ok(history.includes("&amp;"));
+    assert.ok(history.includes("\nsecond line"), "Previous-version line breaks are preserved");
+    assert.ok(history.includes('datetime="&quot; onfocus=&quot;bad"'));
+    assert.ok(history.includes('datetime="&quot; onclick=&quot;bad"'));
+    assert.ok(!history.includes('datetime="" onfocus="bad"'));
+    assert.ok(!history.includes('datetime="" onclick="bad"'));
+  },
+
+  preserve_dialog() {
+    renderThread([edited, following]);
+    app.openMessageEditHistory("1");
+    assert.ok(dialogIsOpen());
+    assert.equal(String(app.state.editHistoryMessageId), "1");
+    assert.equal(Number(app.state.editHistoryConversationId), 7);
+    expectChange(els.messageEditHistoryBody.innerHTML, "on", "in");
+    const newRevision = {
+      ...edited, text: "Final invoice wording", edited_at: "2026-09-17T16:31:00-04:00",
+      edit_history: [...edited.edit_history, { text: edited.text, occurred_at: revisionTime }],
+    };
+    renderThread([newRevision, following]);
+    assert.ok(dialogIsOpen(), "Same-thread refresh keeps the dialog open");
+    const currentText = els.messageEditHistoryBody.innerHTML.match(/<div class="message-edit-version-text">([\s\S]*?)<\/div>/)[1]
+      .replace(/<del\b[^>]*>[\s\S]*?<\/del>/g, "").replace(/<\/?ins\b[^>]*>/g, "");
+    assert.equal(currentText, newRevision.text, "The open dialog refreshes to the newly edited text");
+    assert.equal((els.messageEditHistoryBody.innerHTML.match(/<li\b/g) || []).length, 3);
     app.state.currentConversationId = 8;
-    app.renderMessages([edited], "preserve");
-    assert.ok(!els.messages.innerHTML.includes('<details class="message-edit-history" open>'));
+    renderThread([newRevision]);
+    assert.ok(!dialogIsOpen(), "A thread switch closes history even when message IDs overlap");
+    assert.ok(!app.state.editHistoryMessageId);
+    app.state.currentConversationId = 7;
+    renderThread([edited, following]);
+    app.openMessageEditHistory(1);
+    renderThread([following]);
+    assert.ok(!dialogIsOpen(), "Removing the selected message closes history");
+    renderThread([edited]);
+    app.openMessageEditHistory(1);
+    renderThread([]);
+    assert.ok(!dialogIsOpen(), "An empty refreshed thread closes history");
+    app.openMessageEditHistory(999);
+    assert.ok(!dialogIsOpen(), "Missing messages cannot open an empty dialog");
+    renderThread([original]);
+    app.openMessageEditHistory(1);
+    assert.ok(!dialogIsOpen(), "An unedited message cannot open an empty dialog");
+  },
+
+  dialog_keyboard() {
+    renderThread([edited]);
+    trigger.focus();
+    app.openMessageEditHistory(1);
+    assert.ok(dialogIsOpen());
+    assert.ok(els.messageEditHistoryModal.contains(document.activeElement), "Opening moves focus into the dialog");
+    els.messageEditHistoryDone.focus();
+    assert.ok(keydown("Tab"));
+    assert.equal(document.activeElement, els.messageEditHistoryClose, "Tab wraps from the last to first control");
+    assert.ok(keydown("Tab", true));
+    assert.equal(document.activeElement, els.messageEditHistoryDone, "Shift-Tab wraps from the first to last control");
+    els.messageEditHistoryModal.focus();
+    assert.ok(keydown("Tab"));
+    assert.equal(document.activeElement, els.messageEditHistoryClose, "Tab from the dialog container enters its controls");
+    assert.ok(!keydown("ArrowRight"), "Unrelated keyboard actions keep their normal behavior");
+    els.messageEditHistoryBody.focus();
+    assert.ok(!keydown("Tab"), "Tab from the scrollable history keeps the normal path to Done");
+    assert.ok(keydown("Escape"));
+    assert.ok(!dialogIsOpen());
+    assert.equal(document.activeElement, trigger, "Escape restores focus to the Edited button");
+    assert.ok(!app.state.editHistoryMessageId);
+    assert.ok(!app.state.editHistoryConversationId);
+    app.openMessageEditHistory(1);
+    app.closeMessageEditHistory({ restoreFocus: true });
+    assert.equal(document.activeElement, trigger, "Close and Done can share the focus-restoring close function");
+    assert.ok(!dialogIsOpen());
+  },
+
+  history_reactions() {
+    renderThread([edited]);
     const historyTarget = {
-      closest(selector) { return selector.split(", ").includes(".message-edit-history") ? this : null; },
+      closest(selector) { return selector.split(", ").includes("button") ? this : null; },
     };
     assert.equal(app.reactionTargetFromEvent({ target: historyTarget }), null,
       "Opening/selecting history must not activate the bubble's reaction menu");
     const row = { dataset: { messageId: "1" } };
     const ordinaryTarget = { closest: (selector) => selector === ".message-row[data-message-id]" ? row : null };
-    assert.equal(app.reactionTargetFromEvent({ target: ordinaryTarget }).message.id, "1");
+    assert.equal(app.reactionTargetFromEvent({ target: ordinaryTarget }).message.id, 1);
   },
 
   reactions() {
