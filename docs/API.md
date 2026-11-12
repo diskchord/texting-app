@@ -190,6 +190,8 @@ The same routes are available under `/api/v1/conversations/{id}/draft` using `TE
 
 In the web interface, the shared draft appears above the composer and as a conversation preview when no local draft takes priority. **Use draft** copies it into an empty composer for editing and sending through the normal controls. Existing composer text and attachments are preserved. Copying or sending does not remove the shared draft: use **Discard** to remove it for everyone. Changes appear through the normal refresh polling. Browser typing continues to use local drafts and does not automatically update the shared draft.
 
+The **Drafts** icon beside Inbox, Unread, and Hidden lists local composer drafts and shared drafts, including those in hidden threads. Local drafts belong to the current browser session and can include attachments or recipients without an existing thread. Sent or scheduled messages alone do not qualify. The browser list endpoint supports `drafts=1` with optional comma-separated `local_draft_ids`; it applies conversation access checks and draft filtering before pagination. Search in this category also matches shared draft text.
+
 ### Record review state
 
 Record review state through the message that triggered the action item:

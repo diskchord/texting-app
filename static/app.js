@@ -603,6 +603,8 @@ const I18N = {
     "search.clear": "Clear search",
     "category.aria": "Thread category",
     "category.inbox": "Inbox",
+    "category.drafts": "Drafts",
+    "conversation.no_drafts": "No unsent drafts.",
     "category.unread": "Unread",
     "category.hidden": "Hidden",
     "category.hidden_count": "Hidden ({count})",
@@ -1021,6 +1023,8 @@ const I18N = {
     "search.clear": "Borrar búsqueda",
     "category.aria": "Categoría de conversaciones",
     "category.inbox": "Entrada",
+    "category.drafts": "Borradores",
+    "conversation.no_drafts": "No hay borradores sin enviar.",
     "category.unread": "No leídos",
     "category.hidden": "Ocultos",
     "category.hidden_count": "Ocultos ({count})",
@@ -1439,6 +1443,8 @@ const I18N = {
     "search.clear": "Effacer la recherche",
     "category.aria": "Catégorie de fils",
     "category.inbox": "Boîte",
+    "category.drafts": "Brouillons",
+    "conversation.no_drafts": "Aucun brouillon non envoyé.",
     "category.unread": "Non lus",
     "category.hidden": "Masqués",
     "category.hidden_count": "Masqués ({count})",
@@ -6201,7 +6207,11 @@ function renderCategoryTabs() {
     const active = tab.dataset.category === state.conversationCategory;
     tab.classList.toggle("active", active);
     tab.setAttribute("aria-selected", active ? "true" : "false");
-    if (tab.dataset.category === "hidden") {
+    tab.setAttribute("role", "tab");
+    if (tab.dataset.category === "drafts") {
+      tab.title = t("category.drafts");
+      tab.setAttribute("aria-label", tab.title);
+    } else if (tab.dataset.category === "hidden") {
       tab.textContent = t("category.hidden_count", { count: hiddenCount });
     } else if (tab.dataset.category === "unread") {
       tab.textContent = t("category.unread_count", { count: unreadCount });
@@ -6481,12 +6491,65 @@ function renderConversationSearchNoResultsState() {
   els.conversationList.innerHTML = `<div class="conversation-search-state conversation-empty-state" data-conversation-state="search-empty">${escapeHtml(t("conversation.no_results"))}</div>`;
 }
 
+function visibleConversationRows() {
+  if (state.conversationCategory !== "drafts") return state.conversations;
+  const conversations = state.conversations.filter((conversation) => composerSnapshotHasContent(conversationDraftSnapshot(conversation)));
+  const search = (els.conversationSearch?.value || "").trim().toLocaleLowerCase();
+  const localRows = [];
+  for (const [key, snapshot] of state.composerDraftsByRecipient) {
+    if (!composerSnapshotHasContent(snapshot)) continue;
+    const recipients = key.split("|");
+    if (conversations.some((conversation) => composerDraftKey(
+      (conversation.participants || []).filter((participant) => participant.role === "participant").map((participant) => participant.phone_number),
+    ) === key)) continue;
+    if (snapshot.conversationId) {
+      // A new reply can be typed after the last draft was sent or discarded,
+      // while that thread is absent from the server's last Drafts page.
+      const conversation = Number(state.currentConversation?.id) === Number(snapshot.conversationId)
+        ? state.currentConversation
+        : state.threadCache.get(Number(snapshot.conversationId))?.conversation;
+      if (conversation && (!search || `${conversation.title || ""} ${recipients.join(" ")} ${snapshot.text || ""}`.toLocaleLowerCase().includes(search))) {
+        localRows.push(conversation);
+      }
+      continue;
+    }
+    const title = recipients.map((phone) => snapshot.recipientLabels?.[phone] || phoneDisplay(phone)).join(", ");
+    if (search && !`${title} ${recipients.join(" ")} ${snapshot.text || ""}`.toLocaleLowerCase().includes(search)) continue;
+    localRows.push({
+      local_draft_key: key,
+      title,
+      kind: recipients.length > 1 ? "group" : "direct",
+      participants: recipients.map((phone) => ({ role: "participant", phone_number: phone, display: snapshot.recipientLabels?.[phone] || phone })),
+    });
+  }
+  return [...localRows, ...conversations];
+}
+
+function localDraftConversationIds() {
+  return [...new Set([...state.composerDraftsByRecipient.values()]
+    .filter(composerSnapshotHasContent)
+    .map((snapshot) => Number(snapshot.conversationId))
+    .filter((id) => Number.isInteger(id) && id > 0))];
+}
+
+function openLocalDraft(key) {
+  const snapshot = state.composerDraftsByRecipient.get(key);
+  if (!composerSnapshotHasContent(snapshot)) return;
+  startNewConversation({ focusRecipient: false });
+  state.recipientDraft = key.split("|");
+  state.recipientDraftLabels = { ...snapshot.recipientLabels };
+  restoreComposerSnapshot(snapshot, { onlyIfEmpty: false });
+  renderThreadHeader();
+  els.messageText.focus();
+}
+
 function renderConversations() {
   const searchQuery = (els.conversationSearch?.value || "").trim();
+  const conversations = visibleConversationRows();
   const searchIsLoading =
     Boolean(searchQuery) &&
     (state.pendingConversationSearch || (state.isLoadingConversations && state.loadingConversationSearchQuery === searchQuery));
-  if (searchIsLoading && !state.conversations.length) {
+  if (searchIsLoading && !conversations.length) {
     renderConversationSearchLoadingState();
     return;
   }
@@ -6495,14 +6558,20 @@ function renderConversations() {
     !state.isLoadingConversations &&
     !state.pendingConversationSearch &&
     state.loadedConversationSearchQuery === searchQuery &&
-    !state.conversations.length
+    !conversations.length
   ) {
     renderConversationSearchNoResultsState();
     return;
   }
-  const items = state.conversations
+  if (state.conversationCategory === "drafts" && !conversations.length && !state.isLoadingConversations && !state.pendingConversationSearch) {
+    els.conversationList.innerHTML = `<div class="conversation-search-state conversation-empty-state" data-conversation-state="drafts-empty">${escapeHtml(t("conversation.no_drafts"))}</div>`;
+    return;
+  }
+  const items = conversations
     .map((conversation) => {
-      const isActiveConversation = Number(conversation.id) === Number(state.currentConversationId);
+      const isActiveConversation = conversation.local_draft_key
+        ? !state.currentConversationId && conversation.local_draft_key === composerDraftKey()
+        : Number(conversation.id) === Number(state.currentConversationId);
       const active = isActiveConversation ? "active" : "";
       const isOpeningConversation = Number(conversation.id) === Number(state.pendingConversationId);
       const openingClass = isOpeningConversation ? "opening" : "";
@@ -6512,9 +6581,9 @@ function renderConversations() {
       const hasNewMessage = Boolean(conversation.needs_attention) && state.conversationCategory !== "hidden";
       const newMessageClass = hasNewMessage ? "new-message" : "";
       const title = conversation.title || t("conversation.unknown");
-      const searchMatch = conversation.search_match?.type === "message" ? conversation.search_match : null;
+      const searchMatch = state.conversationCategory !== "drafts" && conversation.search_match?.type === "message" ? conversation.search_match : null;
       const draftPreview = composerDraftPreviewText(conversationDraftSnapshot(conversation));
-      const showsDraftPreview = Boolean(draftPreview) && !searchMatch && !(isActiveConversation && composerHasFocusWithin());
+      const showsDraftPreview = Boolean(draftPreview) && !searchMatch && (state.conversationCategory === "drafts" || !(isActiveConversation && composerHasFocusWithin()));
       const showsQueuedPreview = !showsDraftPreview && !searchMatch && conversation.last_status === "scheduled";
       const failedClass = conversation.last_status_kind === "failed" && !showsDraftPreview ? "failed-message" : "";
       const assignmentBadge = limitedAssignmentBadgeHtml(
@@ -6545,7 +6614,7 @@ function renderConversations() {
             showsQueuedPreview ? " conversation-queued-preview" : ""
           }`;
       return `
-        <button class="conversation-item ${active} ${openingClass} ${selectedClass} ${selectingClass} ${newMessageClass} ${failedClass}" data-id="${conversation.id}" aria-pressed="${selected ? "true" : "false"}" aria-busy="${isOpeningConversation ? "true" : "false"}">
+        <button class="conversation-item ${active} ${openingClass} ${selectedClass} ${selectingClass} ${newMessageClass} ${failedClass}" ${conversation.local_draft_key ? `data-draft-key="${escapeHtml(conversation.local_draft_key)}"` : `data-id="${conversation.id}"`} aria-pressed="${selected ? "true" : "false"}" aria-busy="${isOpeningConversation ? "true" : "false"}">
           <span class="avatar conversation-selector" role="checkbox" aria-checked="${selected ? "true" : "false"}" title="${escapeHtml(t("selection.actions"))}">
             ${conversationAvatarHtml(conversation, selected)}
           </span>
@@ -6560,9 +6629,9 @@ function renderConversations() {
     })
     .join("");
   const status =
-    state.isLoadingConversations && state.conversations.length
+    state.isLoadingConversations && conversations.length
       ? `<div class="conversation-status">${escapeHtml(t("conversation.loading_more"))}</div>`
-      : !state.hasMoreConversations && state.conversations.length
+      : state.conversationCategory !== "drafts" && !state.hasMoreConversations && conversations.length
         ? `<div class="conversation-status">${escapeHtml(t("conversation.first_imported"))}</div>`
         : "";
   els.conversationList.innerHTML = items + status;
@@ -9596,12 +9665,13 @@ async function loadConversations({ append = false, preserveScroll = false, limit
   const query = encodeURIComponent(rawSearchQuery);
   const hidden = category === "hidden" ? "1" : "0";
   const unread = category === "unread" ? "1" : "0";
+  const drafts = category === "drafts" ? `&drafts=1&local_draft_ids=${localDraftConversationIds().join(",")}` : "";
   const cursor = append ? conversationCursor() : "";
   const pageLimit = clamp(Math.round(Number(limit) || 80), 80, 200);
   const searchQueryIsCurrent = () =>
     category === state.conversationCategory && rawSearchQuery === (els.conversationSearch.value || "").trim();
   try {
-    const payload = await api(`/api/conversations?limit=${pageLimit}&hidden=${hidden}&unread=${unread}&search=${query}${cursor}`);
+    const payload = await api(`/api/conversations?limit=${pageLimit}&hidden=${hidden}&unread=${unread}&search=${query}${drafts}${cursor}`);
     if (requestSeq !== state.conversationRequestSeq) return false;
     if (!searchQueryIsCurrent()) return false;
     if (append) {
@@ -10398,6 +10468,8 @@ function composerSnapshot() {
     mediaUrls: els.mediaUrls.value,
     uploadedMedia: state.uploadedMedia.map((item) => ({ ...item })),
     fromNumber: els.fromNumber.value,
+    conversationId: Number(state.currentConversationId) || null,
+    recipientLabels: { ...state.recipientDraftLabels },
   };
 }
 
@@ -11370,13 +11442,17 @@ function bindEvents() {
     }
     const button = event.target.closest(".conversation-item");
     if (!button) return;
+    if (button.dataset.draftKey) {
+      openLocalDraft(button.dataset.draftKey);
+      return;
+    }
     if (event.target.closest(".conversation-selector") || state.selectedConversationIds.size) {
       event.preventDefault();
       toggleConversationSelection(button.dataset.id);
       return;
     }
     const conversation = state.conversations.find((item) => Number(item.id) === Number(button.dataset.id));
-    const searchMatch = conversation?.search_match?.type === "message" ? conversation.search_match : null;
+    const searchMatch = state.conversationCategory !== "drafts" && conversation?.search_match?.type === "message" ? conversation.search_match : null;
     openConversation(button.dataset.id, {
       targetMessageId: searchMatch?.message_id,
       searchTerms: searchMatch?.terms || [],
@@ -11413,6 +11489,7 @@ function bindEvents() {
   els.categoryTabs.forEach((tab) => {
     tab.addEventListener("click", async () => {
       clearConversationSelection();
+      saveComposerDraftForCurrentRecipients();
       state.conversationCategory = tab.dataset.category;
       localStorage.setItem("conversationCategory", state.conversationCategory);
       renderCategoryTabs();
@@ -11421,8 +11498,11 @@ function bindEvents() {
         setMobileThreadOpen(false);
         return;
       }
-      if (state.conversations[0]) {
-        await openConversation(state.conversations[0].id);
+      const first = visibleConversationRows()[0];
+      if (first?.local_draft_key) {
+        openLocalDraft(first.local_draft_key);
+      } else if (first) {
+        await openConversation(first.id);
       } else {
         startNewConversation();
       }
@@ -11900,7 +11980,7 @@ async function init() {
   updateMessageCounter();
   updateConversationSearchClear();
   const savedCategory = localStorage.getItem("conversationCategory");
-  state.conversationCategory = ["inbox", "unread", "hidden"].includes(savedCategory) ? savedCategory : "inbox";
+  state.conversationCategory = ["inbox", "unread", "hidden", "drafts"].includes(savedCategory) ? savedCategory : "inbox";
   const [bootstrap] = await Promise.all([api("/api/bootstrap"), loadConversations()]);
   state.bootstrap = bootstrap;
   applyRuntimeSettings();

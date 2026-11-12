@@ -873,8 +873,8 @@ select:focus {
 
 .category-tabs {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
+  grid-template-columns: minmax(0, 0.6fr) repeat(2, minmax(0, 1fr)) 36px;
+  gap: 6px;
   padding: 0 18px 12px;
 }
 
@@ -885,10 +885,22 @@ select:focus {
   color: var(--ink);
   font-size: 14px;
   min-height: 36px;
+  min-width: 0;
   overflow: hidden;
-  padding: 0 6px;
+  padding: 0 4px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.category-tab-icon {
+  display: grid;
+  place-items: center;
+  padding: 0;
+}
+
+.category-tab-icon svg {
+  width: 19px;
+  height: 19px;
 }
 
 .category-tab.active {

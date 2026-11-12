@@ -35,6 +35,7 @@ class SharedDraftUiTests(unittest.TestCase):
         cls.sources = {
             "state": state.group(0),
             "translations": translations.group(0),
+            "markup": (ROOT / "static" / "index.html").read_text(),
             "functions": [
                 _function_source(script, name)
                 for name in (
@@ -42,10 +43,15 @@ class SharedDraftUiTests(unittest.TestCase):
                     "currentSharedDraft", "renderSharedDraft", "useSharedDraft",
                     "clearDiscardedSharedDraft", "discardSharedDraft", "conversationDraftSnapshot",
                     "composerDraftPreviewText", "renderConversations", "renderConversationsPreservingScroll",
+                    "visibleConversationRows", "localDraftConversationIds", "openLocalDraft", "startNewConversation",
+                    "renderCategoryTabs", "applyStaticTranslations",
+                    "conversationListState", "renderConversationSearchLoadingState",
+                    "renderConversationSearchNoResultsState", "clearComposerDraft", "deleteSavedComposerDraft",
                     "currentRecipients", "composerSnapshot", "composerIsEmpty", "restoreComposerSnapshot",
                     "normalizedDraftRecipients", "composerDraftKey", "composerSnapshotHasContent",
                     "saveComposerSnapshotForKey", "saveComposerDraftForCurrentRecipients",
                     "saveAndRenderComposerDraftForCurrentRecipients", "restoreComposerDraftForRecipients",
+                    "restoreFailedSendDraft", "sendContextIsActive",
                     "applyThreadPayload",
                 )
             ],
@@ -76,6 +82,27 @@ class SharedDraftUiTests(unittest.TestCase):
 
     def test_discard_conflict_refreshes_without_erasing_local_or_shared_text(self) -> None:
         self.run_scenario("discard_conflict")
+
+    def test_drafts_only_lists_local_text_media_and_shared_drafts(self) -> None:
+        self.run_scenario("drafts_filter")
+
+    def test_cleared_and_discarded_drafts_leave_the_list(self) -> None:
+        self.run_scenario("drafts_removed")
+
+    def test_drafts_without_a_conversation_can_be_reopened(self) -> None:
+        self.run_scenario("new_recipient_draft")
+
+    def test_drafts_empty_state_is_distinct_from_search_no_results(self) -> None:
+        self.run_scenario("drafts_empty")
+
+    def test_drafts_icon_keeps_localized_accessible_name_after_rendering(self) -> None:
+        self.run_scenario("drafts_icon")
+
+    def test_new_reply_reappears_after_previous_send_removed_its_conversation(self) -> None:
+        self.run_scenario("drafts_current_thread_reappears")
+
+    def test_failed_send_draft_reappears_from_cache_without_changing_active_composer(self) -> None:
+        self.run_scenario("drafts_cached_failed_send")
 
 
 if __name__ == "__main__":

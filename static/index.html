@@ -32,7 +32,7 @@
         }
       })();
     </script>
-    <link rel="stylesheet" href="/static/styles.css?v=shared-text-drafts-1" />
+    <link rel="stylesheet" href="/static/styles.css?v=drafts-category-1" />
   </head>
   <body>
     <div class="app-shell">
@@ -70,6 +70,12 @@
           <button class="category-tab active" data-category="inbox" data-i18n="category.inbox">Inbox</button>
           <button class="category-tab" data-category="unread" data-i18n="category.unread">Unread</button>
           <button class="category-tab" data-category="hidden" data-i18n="category.hidden">Hidden</button>
+          <button class="category-tab category-tab-icon" type="button" data-category="drafts" title="Drafts" aria-label="Drafts" data-i18n-title="category.drafts" data-i18n-aria-label="category.drafts">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+              <path d="M12 3H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7" />
+              <path d="m16 3 5 5M10 14l-1 4 4-1L22 8a2.1 2.1 0 0 0-5-5Z" />
+            </svg>
+          </button>
         </div>
         <div class="pull-refresh-indicator" id="pullRefreshIndicator" aria-hidden="true"></div>
         <div class="conversation-list" id="conversationList"></div>
@@ -459,6 +465,6 @@
       <button class="lightbox-nav lightbox-next" id="lightboxNext" aria-label="Next image" data-i18n-aria-label="lightbox.next">›</button>
     </div>
     <div class="reaction-menu hidden" id="reactionMenu" role="menu" aria-label="Message reactions" data-i18n-aria-label="message.react"></div>
-    <script src="/static/app.js?v=shared-text-drafts-1" type="module"></script>
+    <script src="/static/app.js?v=drafts-category-1" type="module"></script>
   </body>
 </html>

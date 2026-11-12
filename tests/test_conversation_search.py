@@ -40,6 +40,8 @@ class ConversationSearchTests(unittest.TestCase):
                     "clamp",
                     "refreshQuery",
                     "conversationCursor",
+                    "localDraftConversationIds",
+                    "composerSnapshotHasContent",
                     "conversationListMatchesCurrentFilters",
                     "updateConversationSearchClear",
                     "scheduleConversationSearchLoad",
@@ -87,6 +89,15 @@ class ConversationSearchTests(unittest.TestCase):
 
     def test_page_responses_are_checked_against_current_query_and_category(self) -> None:
         self.run_scenario("append_response_filter_guards")
+
+    def test_drafts_request_includes_only_existing_conversations_with_local_content(self) -> None:
+        self.run_scenario("drafts_request_local_ids")
+
+    def test_drafts_pagination_uses_server_cursor_and_preserves_local_ids(self) -> None:
+        self.run_scenario("drafts_append")
+
+    def test_late_drafts_responses_cannot_replace_another_category(self) -> None:
+        self.run_scenario("drafts_category_switch")
 
 
 if __name__ == "__main__":

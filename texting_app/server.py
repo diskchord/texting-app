@@ -1597,13 +1597,36 @@ def _list_conversations(
     search_terms = _search_terms(search)
     hidden = (query.get("hidden") or ["0"])[0].lower() in {"1", "true", "yes"}
     unread = (query.get("unread") or ["0"])[0].lower() in {"1", "true", "yes"}
+    drafts = (query.get("drafts") or ["0"])[0].lower() in {"1", "true", "yes"}
     limit = min(int((query.get("limit") or ["80"])[0]), 200)
     before = (query.get("before") or [""])[0]
     before_id_raw = (query.get("before_id") or ["0"])[0]
     before_id = int(before_id_raw) if before_id_raw.isdigit() else 0
     clauses: list[str] = []
-    clauses.append("COALESCE(c.is_archived, 0) = ?")
-    params: list = [1 if hidden else 0]
+    params: list = []
+    if drafts:
+        local_draft_ids = []
+        for value in (query.get("local_draft_ids") or [""])[0].split(","):
+            if not value.strip():
+                continue
+            if not value.strip().isascii() or not value.strip().isdigit():
+                raise ValueError("local_draft_ids must contain positive conversation IDs.")
+            conversation_id = int(value)
+            if not 0 < conversation_id <= 9223372036854775807:
+                raise ValueError("local_draft_ids must contain positive conversation IDs.")
+            local_draft_ids.append(conversation_id)
+        local_draft_ids = list(dict.fromkeys(local_draft_ids))
+        draft_clause = "EXISTS (SELECT 1 FROM conversation_drafts d WHERE d.conversation_id = c.id)"
+        if local_draft_ids:
+            placeholders = ",".join("?" for _ in local_draft_ids)
+            draft_clause += f" OR c.id IN ({placeholders})"
+            params.extend(local_draft_ids)
+        # Drafts can belong to hidden threads. Conversation access is still
+        # applied below, including for IDs supplied by this browser's composer.
+        clauses.append(f"({draft_clause})")
+    else:
+        clauses.append("COALESCE(c.is_archived, 0) = ?")
+        params.append(1 if hidden else 0)
     if assigned_phone:
         clauses.append(
             """
@@ -1637,6 +1660,12 @@ def _list_conversations(
             assigned_phone,
             limited_user_id,
         )
+        if drafts:
+            draft_search_sql, draft_search_params = _conversation_text_search_expr(
+                "conversation_drafts", "search_d", search_terms
+            )
+            search_clause = f"({search_clause}) OR ({draft_search_sql})"
+            search_params.extend(draft_search_params)
         if search_clause:
             clauses.append(f"({search_clause})")
             params.extend(search_params)

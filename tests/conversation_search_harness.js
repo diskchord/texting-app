@@ -267,6 +267,88 @@ const scenarios = {
       assert.equal(h.conversationListMatchesCurrentFilters(), false);
     }
   },
+
+  async drafts_request_local_ids() {
+    const h = harness();
+    h.seed("review", [], { category: "drafts" });
+    h.state.composerDraftsByRecipient = new Map([
+      ["text", { conversationId: 7, text: "An unsent reply" }],
+      ["media-url", { conversationId: 8, text: "", mediaUrls: "https://example.test/photo.jpg" }],
+      ["upload", { conversationId: 9, uploadedMedia: [{ url: "/media/document.pdf" }] }],
+      ["same-thread", { conversationId: 7, text: "Another snapshot" }],
+      ["cleared", { conversationId: 10, text: "  \n", mediaUrls: " ", uploadedMedia: [] }],
+      ["new-recipients", { conversationId: null, text: "No thread yet" }],
+      ["invalid", { conversationId: "invalid", text: "Invalid thread" }],
+      ["fractional", { conversationId: 1.5, text: "Invalid thread" }],
+    ]);
+    const load = h.loadConversations();
+    const request = h.requests[0];
+    assert.equal(request.query.get("drafts"), "1");
+    assert.deepEqual(request.query.get("local_draft_ids").split(","), ["7", "8", "9"]);
+    assert.equal(request.query.get("search"), "review");
+    assert.equal(request.query.get("hidden"), "0");
+    assert.equal(request.query.get("unread"), "0");
+    assert.equal(request.query.has("before_id"), false);
+    await h.resolveList(request, [7, 8, 9]);
+    assert.equal(await load, true);
+    assert.equal(h.state.loadedConversationCategory, "drafts");
+
+    for (const category of ["inbox", "unread", "hidden"]) {
+      h.state.conversationCategory = category;
+      const otherLoad = h.loadConversations();
+      const otherRequest = h.requests.at(-1);
+      assert.equal(otherRequest.query.has("drafts"), false, "Other categories cannot inherit the draft filter");
+      assert.equal(otherRequest.query.has("local_draft_ids"), false);
+      await h.resolveList(otherRequest, [1]);
+      assert.equal(await otherLoad, true);
+    }
+  },
+
+  async drafts_append() {
+    const h = harness();
+    h.seed("", [7], { hasMore: true, category: "drafts" });
+    const sortAt = "2026-09-09T08:30:00-04:00";
+    h.state.conversations[0].sort_at = sortAt;
+    h.state.composerDraftsByRecipient = new Map([
+      ["existing", { conversationId: 9, text: "Local reply on a later page" }],
+      ["new", { text: "Synthetic draft has no server pagination cursor" }],
+    ]);
+    h.els.conversationList.scrollTop = 91;
+    const append = h.loadConversations({ append: true });
+    const request = h.requests[0];
+    assert.equal(request.query.get("drafts"), "1");
+    assert.equal(request.query.get("local_draft_ids"), "9");
+    assert.equal(request.query.get("before_id"), "7");
+    assert.equal(request.query.get("before"), sortAt);
+    await h.resolveList(request, [7, 8, 9]);
+    assert.equal(await append, true);
+    assert.deepEqual(h.ids(), [7, 8, 9]);
+    assert.equal(h.state.hasMoreConversations, false);
+    assert.equal(h.state.loadedConversationCategory, "drafts");
+    assert.equal(h.els.conversationList.scrollTop, 91);
+    assert.equal(await h.loadConversations({ append: true }), false);
+    assert.equal(h.requests.length, 1, "Exhausted drafts cannot request another page");
+  },
+
+  async drafts_category_switch() {
+    for (const append of [false, true]) {
+      const h = harness();
+      h.seed("", [7], { hasMore: true, category: "drafts" });
+      const draftLoad = h.loadConversations({ append });
+      const draftRequest = h.requests[0];
+      assert.equal(draftRequest.query.get("drafts"), "1");
+      h.state.conversationCategory = "inbox";
+      const inboxLoad = h.loadConversations();
+      await h.resolveList(h.requests[1], [1, 2], true);
+      assert.equal(await inboxLoad, true);
+      await h.resolveList(draftRequest, [8]);
+      assert.equal(await draftLoad, false);
+      assert.deepEqual(h.ids(), [1, 2], "A late Drafts response must not change the active inbox");
+      assert.equal(h.state.loadedConversationCategory, "inbox");
+      assert.equal(h.state.hasMoreConversations, true);
+      assert.equal(h.conversationListMatchesCurrentFilters(), true);
+    }
+  },
 };
 
 async function main() {
